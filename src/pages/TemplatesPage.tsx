@@ -10,10 +10,58 @@ import {
   FileText,
   Search,
   Copy,
+  Layers,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { Template } from '../types';
 import { useToast } from '../components/ToastContext';
+import { personalizeText } from '../lib/personalize';
+import { sanitizeEmailHtml } from '../lib/sanitize';
+
+const SAMPLE_PREVIEW_CONTACT = {
+  name: 'Alex Rivera',
+  phone: '+15550192834',
+  email: 'alex@company.com',
+};
+
+const STARTER_TEMPLATES = [
+  {
+    name: 'Order Shipped Notice',
+    channel: 'whatsapp' as const,
+    templateCategory: 'whatsapp_approved' as const,
+    metaTemplateName: 'order_shipped_update',
+    metaLanguage: 'en_US',
+    subject: null,
+    body: 'Hi {{first_name | there}}, your order is on the way! Track delivery updates anytime using your registered phone {{phone}}.',
+  },
+  {
+    name: 'Appointment Reminder',
+    channel: 'whatsapp' as const,
+    templateCategory: 'whatsapp_approved' as const,
+    metaTemplateName: 'appointment_reminder_24h',
+    metaLanguage: 'en_US',
+    subject: null,
+    body: 'Hello {{name}}, this is a friendly reminder for your upcoming session tomorrow. Reply CONFIRM or call us if you need to reschedule.',
+  },
+  {
+    name: 'Product Release Update',
+    channel: 'email' as const,
+    templateCategory: 'draft' as const,
+    metaTemplateName: null,
+    metaLanguage: 'en_US',
+    subject: 'What is new this month for {{first_name | there}}',
+    body: '<p>Hi {{first_name | there}},</p><p>We just shipped faster audience filters, A/B campaign testing, and delivery tracking for your workspace ({{email}}).</p><p>Best,<br/>ConnectFlow Team</p>',
+  },
+  {
+    name: 'Subscription Renewal Notice',
+    channel: 'email' as const,
+    templateCategory: 'draft' as const,
+    metaTemplateName: null,
+    metaLanguage: 'en_US',
+    subject: 'Upcoming renewal reminder for {{name}}',
+    body: '<p>Hello {{name}},</p><p>Your workspace plan is scheduled for renewal in 7 days. No action is needed if your billing details on {{email}} are up to date.</p><p>Thank you,<br/>ConnectFlow Team</p>',
+  },
+];
 
 export const TemplatesPage: React.FC = () => {
   const navigate = useNavigate();
@@ -34,6 +82,8 @@ export const TemplatesPage: React.FC = () => {
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
   const [saving, setSaving] = useState(false);
+  const [modalBodyMode, setModalBodyMode] = useState<'write' | 'preview'>('write');
+  const [loadingStarterPack, setLoadingStarterPack] = useState(false);
 
   const loadTemplates = async () => {
     setLoading(true);
@@ -90,6 +140,7 @@ export const TemplatesPage: React.FC = () => {
     setMetaLanguage('en_US');
     setSubject('');
     setBody('');
+    setModalBodyMode('write');
     setModalOpen(true);
   };
 
@@ -102,11 +153,17 @@ export const TemplatesPage: React.FC = () => {
     setMetaLanguage(t.metaLanguage || 'en_US');
     setSubject(t.subject || '');
     setBody(t.body);
+    setModalBodyMode('write');
     setModalOpen(true);
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!body.trim()) {
+      setModalBodyMode('write');
+      showToast('Message body required', 'Enter template message content before saving.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       const payload = {
@@ -172,6 +229,32 @@ export const TemplatesPage: React.FC = () => {
     }
   };
 
+  const handleLoadStarterPack = async () => {
+    setLoadingStarterPack(true);
+    try {
+      const existingNames = new Set(templates.map((t) => t.name.toLowerCase()));
+      const toCreate = STARTER_TEMPLATES.filter((t) => !existingNames.has(t.name.toLowerCase()));
+      if (toCreate.length === 0) {
+        showToast('Starter templates already loaded', 'All 4 starter templates exist in your library.', 'info');
+        return;
+      }
+      const created: Template[] = [];
+      for (const tpl of toCreate) {
+        const res = await apiRequest<{ template: Template }>('/api/templates', {
+          method: 'POST',
+          body: JSON.stringify(tpl),
+        });
+        created.push(res.template);
+      }
+      setTemplates((prev) => [...created, ...prev]);
+      showToast('Starter templates added', `${created.length} template(s) created.`, 'success');
+    } catch (err: any) {
+      showToast('Starter pack failed', err.message, 'error');
+    } finally {
+      setLoadingStarterPack(false);
+    }
+  };
+
   const useTemplate = (t: Template) => {
     navigate(t.channel === 'whatsapp' ? `/whatsapp?templateId=${t.id}` : `/email?templateId=${t.id}`);
   };
@@ -219,7 +302,7 @@ export const TemplatesPage: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative flex-1 sm:w-64">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -230,6 +313,16 @@ export const TemplatesPage: React.FC = () => {
               className="w-full pl-9 pr-3 py-1.5 text-sm bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-500"
             />
           </div>
+
+          <button
+            type="button"
+            disabled={loadingStarterPack}
+            onClick={handleLoadStarterPack}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>{loadingStarterPack ? 'Loading...' : 'Load Starter Pack'}</span>
+          </button>
 
           <button
             type="button"
@@ -247,14 +340,23 @@ export const TemplatesPage: React.FC = () => {
           Loading templates...
         </div>
       ) : shownList.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-lg p-12 text-center space-y-2">
+        <div className="bg-white border border-slate-200 rounded-lg p-12 text-center space-y-3">
           <FileText className="w-7 h-7 text-slate-300 mx-auto" />
           <p className="text-sm font-medium text-slate-900">
             No {activeTab === 'whatsapp_approved' ? 'approved WhatsApp templates' : 'saved drafts'} found
           </p>
           <p className="text-xs text-slate-500 max-w-sm mx-auto">
-            Create reusable templates with variables like {'{{name}}'} to speed up campaigns.
+            Create reusable templates with variables like {'{{first_name | there}}'} or load our starter pack.
           </p>
+          <button
+            type="button"
+            disabled={loadingStarterPack}
+            onClick={handleLoadStarterPack}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-60"
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>{loadingStarterPack ? 'Loading...' : 'Load Starter Templates'}</span>
+          </button>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -467,17 +569,98 @@ export const TemplatesPage: React.FC = () => {
               )}
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Message Body * (Variables: {'{{name}}'}, {'{{phone}}'}, {'{{email}}'})
-                </label>
-                <textarea
-                  required
-                  rows={5}
-                  value={body}
-                  onChange={(e) => setBody(e.target.value)}
-                  placeholder="Hello {{name}}, ..."
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
-                />
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-medium text-slate-700">
+                      Message Body *
+                    </label>
+                    <div className="inline-flex p-0.5 bg-slate-100 rounded-md">
+                      <button
+                        type="button"
+                        onClick={() => setModalBodyMode('write')}
+                        className={`px-2 py-0.5 text-[11px] font-medium rounded ${
+                          modalBodyMode === 'write' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Write
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setModalBodyMode('preview')}
+                        className={`px-2 py-0.5 text-[11px] font-medium rounded ${
+                          modalBodyMode === 'preview' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Preview
+                      </button>
+                    </div>
+                  </div>
+                  {modalBodyMode === 'write' && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setBody((p) => `${p}{{first_name | there}}`)}
+                        className="px-2 py-0.5 text-[11px] font-mono text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100"
+                      >
+                        + {'{{first_name}}'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBody((p) => `${p}{{name}}`)}
+                        className="px-2 py-0.5 text-[11px] font-mono text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100"
+                      >
+                        + {'{{name}}'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBody((p) =>
+                            `${p}${category === 'whatsapp_approved' || channel === 'whatsapp' ? '{{phone}}' : '{{email}}'}`
+                          )
+                        }
+                        className="px-2 py-0.5 text-[11px] font-mono text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100"
+                      >
+                        + {category === 'whatsapp_approved' || channel === 'whatsapp' ? '{{phone}}' : '{{email}}'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {modalBodyMode === 'write' ? (
+                  <textarea
+                    required
+                    rows={5}
+                    value={body}
+                    onChange={(e) => setBody(e.target.value)}
+                    placeholder="Hello {{first_name | there}}, ..."
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                  />
+                ) : (
+                  <div className="p-3.5 bg-[#F8FAFC] border border-slate-200 rounded-lg space-y-2 min-h-[124px]">
+                    <p className="text-[11px] font-mono text-slate-400">
+                      Sample recipient: {SAMPLE_PREVIEW_CONTACT.name}
+                    </p>
+                    {category === 'draft' && channel === 'email' && subject.trim() && (
+                      <p className="text-xs font-semibold text-slate-900 border-b border-slate-200 pb-1.5">
+                        {personalizeText(subject, SAMPLE_PREVIEW_CONTACT)}
+                      </p>
+                    )}
+                    {category === 'draft' && channel === 'email' ? (
+                      <div
+                        className="text-xs text-slate-700 leading-relaxed space-y-1.5"
+                        dangerouslySetInnerHTML={{
+                          __html: sanitizeEmailHtml(
+                            personalizeText(body || '<p>No content yet.</p>', SAMPLE_PREVIEW_CONTACT)
+                          ),
+                        }}
+                      />
+                    ) : (
+                      <p className="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
+                        {personalizeText(body || 'No content yet.', SAMPLE_PREVIEW_CONTACT)}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-200">

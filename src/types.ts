@@ -53,6 +53,8 @@ export interface Contact {
   suppressedEmail: boolean;
   source: string;
   createdAt: string;
+  lastContactedAt?: string | null;
+  messagesSent?: number;
 }
 
 export interface Template {

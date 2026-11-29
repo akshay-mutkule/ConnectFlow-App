@@ -17,6 +17,8 @@ import {
   ChevronRight,
   Pencil,
   CalendarClock,
+  Trash2,
+  CornerUpRight,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { Campaign, CampaignRecipient } from '../types';
@@ -48,6 +50,8 @@ export const CampaignsPage: React.FC = () => {
   const [editBody, setEditBody] = useState('');
   const [editScheduledAt, setEditScheduledAt] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmDeleteCampaign, setConfirmDeleteCampaign] = useState<Campaign | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const loadCampaigns = async () => {
     setLoading(true);
@@ -204,6 +208,27 @@ export const CampaignsPage: React.FC = () => {
       showToast('Retry failed', err.message, 'error');
     } finally {
       setRetrying(false);
+    }
+  };
+
+  const handleDeleteCampaign = async () => {
+    if (!confirmDeleteCampaign) return;
+    setDeleting(true);
+    try {
+      await apiRequest(`/api/campaigns/${confirmDeleteCampaign.id}`, {
+        method: 'DELETE',
+      });
+      setCampaigns((prev) => prev.filter((item) => item.id !== confirmDeleteCampaign.id));
+      if (detailCampaign?.id === confirmDeleteCampaign.id) {
+        setDetailOpen(false);
+        setDetailCampaign(null);
+      }
+      showToast('Campaign deleted', confirmDeleteCampaign.name, 'info');
+      setConfirmDeleteCampaign(null);
+    } catch (err: any) {
+      showToast('Delete failed', err.message, 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -535,6 +560,14 @@ export const CampaignsPage: React.FC = () => {
                               <Play className="w-4 h-4" />
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteCampaign(c)}
+                            className="p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors"
+                            title="Delete campaign"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -561,23 +594,53 @@ export const CampaignsPage: React.FC = () => {
                   {detailCampaign.totalRecipients} recipients
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                {detailCampaign.failedCount + detailCampaign.bouncedCount > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {detailCampaign.deliveredCount > 0 && (
                   <button
                     type="button"
-                    disabled={retrying}
-                    onClick={handleRetryFailed}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 disabled:opacity-50 transition-colors"
+                    onClick={() => {
+                      setDetailOpen(false);
+                      navigate(
+                        `/${detailCampaign.channel}?fromCampaign=${detailCampaign.id}&segment=delivered`
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap"
                   >
-                    <RotateCcw className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`} />
-                    <span>{retrying ? 'Retrying...' : 'Retry Failed'}</span>
+                    <CornerUpRight className="w-3.5 h-3.5" />
+                    <span>Follow up Delivered</span>
                   </button>
+                )}
+                {detailCampaign.failedCount + detailCampaign.bouncedCount > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailOpen(false);
+                        navigate(
+                          `/${detailCampaign.channel}?fromCampaign=${detailCampaign.id}&segment=issues`
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+                    >
+                      <CornerUpRight className="w-3.5 h-3.5" />
+                      <span>Follow up Issues</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={retrying}
+                      onClick={handleRetryFailed}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 disabled:opacity-50 transition-colors whitespace-nowrap"
+                    >
+                      <RotateCcw className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`} />
+                      <span>{retrying ? 'Retrying...' : 'Retry Failed'}</span>
+                    </button>
+                  </>
                 )}
                 {detailRecipients.length > 0 && (
                   <button
                     type="button"
                     onClick={handleExportReportCsv}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>Export CSV</span>
@@ -934,6 +997,43 @@ export const CampaignsPage: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Campaign Confirmation Modal */}
+      {confirmDeleteCampaign && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md shadow-xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200">
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                Delete Campaign
+              </h3>
+            </div>
+            <div className="p-6 space-y-4">
+              <p className="text-sm text-slate-600">
+                Delete <strong className="text-slate-900">{confirmDeleteCampaign.name}</strong> and its{' '}
+                <span className="font-mono tabular-nums">{confirmDeleteCampaign.totalRecipients}</span>{' '}
+                recipient delivery record(s)? This cannot be undone.
+              </p>
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteCampaign(null)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={handleDeleteCampaign}
+                  className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-60"
+                >
+                  {deleting ? 'Deleting...' : 'Delete Campaign'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

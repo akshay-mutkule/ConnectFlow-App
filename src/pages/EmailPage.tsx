@@ -56,8 +56,17 @@ export const EmailPage: React.FC = () => {
   const [selectedGroupIds, setSelectedGroupIds] = useState<number[]>([]);
   const [recipientSearch, setRecipientSearch] = useState('');
   const [recipientTagFilter, setRecipientTagFilter] = useState('all');
+  const [cooldownFilter, setCooldownFilter] = useState<'all' | '7d' | 'never'>('all');
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [scheduledAt, setScheduledAt] = useState('');
+
+  const [abMode, setAbMode] = useState(false);
+  const [activeVariant, setActiveVariant] = useState<'A' | 'B'>('A');
+  const [variantBSubject, setVariantBSubject] = useState('Quick note for {{first_name | there}}');
+  const [variantBBody, setVariantBBody] = useState(
+    '<p>Hi {{first_name | there}},</p><p>Here is a concise summary of what changed this week for your account.</p><p>Best,<br/>ConnectFlow Team</p>'
+  );
+  const [splitPercent, setSplitPercent] = useState<number>(50);
 
   const [testEmail, setTestEmail] = useState('');
   const [testSending, setTestSending] = useState(false);
@@ -105,6 +114,7 @@ export const EmailPage: React.FC = () => {
         }
 
         const fromCampaignId = searchParams.get('fromCampaign');
+        const segment = searchParams.get('segment');
         if (fromCampaignId) {
           try {
             const campRes = await apiRequest<{
@@ -112,7 +122,13 @@ export const EmailPage: React.FC = () => {
               recipients: CampaignRecipient[];
             }>(`/api/campaigns/${fromCampaignId}`);
             if (campRes.campaign.channel === 'email') {
-              setCampaignName(`${campRes.campaign.name} (Relaunch)`);
+              const suffix =
+                segment === 'issues'
+                  ? ' (Issues Follow-Up)'
+                  : segment === 'delivered'
+                    ? ' (Follow-Up)'
+                    : ' (Relaunch)';
+              setCampaignName(`${campRes.campaign.name}${suffix}`);
               if (campRes.campaign.subject) setSubject(campRes.campaign.subject);
               if (campRes.campaign.fromEmail) setFromEmail(campRes.campaign.fromEmail);
               const safeBody = sanitizeEmailHtml(campRes.campaign.body);
@@ -132,9 +148,18 @@ export const EmailPage: React.FC = () => {
                   )
                   .map((c) => c.id)
               );
+              const filteredSourceRecipients = campRes.recipients.filter((r) => {
+                if (segment === 'delivered') {
+                  return r.status === 'delivered' || r.status === 'read' || r.status === 'sent';
+                }
+                if (segment === 'issues') {
+                  return r.status === 'failed' || r.status === 'bounced';
+                }
+                return true;
+              });
               const preselected = Array.from(
                 new Set(
-                  campRes.recipients
+                  filteredSourceRecipients
                     .map((r) => r.contactId)
                     .filter((id): id is number => Boolean(id) && eligibleIdSet.has(id!))
                 )
@@ -151,14 +176,32 @@ export const EmailPage: React.FC = () => {
     })();
   }, [searchParams]);
 
+  const activeSubject = abMode && activeVariant === 'B' ? variantBSubject : subject;
+  const setActiveSubject = (val: string) => {
+    if (abMode && activeVariant === 'B') {
+      setVariantBSubject(val);
+    } else {
+      setSubject(val);
+    }
+  };
+
+  const activeBody = abMode && activeVariant === 'B' ? variantBBody : body;
+  const setActiveBody = (updater: string | ((prev: string) => string)) => {
+    if (abMode && activeVariant === 'B') {
+      setVariantBBody(updater);
+    } else {
+      setBody(updater);
+    }
+  };
+
   useEffect(() => {
     if (editorMode === 'visual' && visualRef.current) {
-      const safe = sanitizeEmailHtml(body);
+      const safe = sanitizeEmailHtml(activeBody);
       if (visualRef.current.innerHTML !== safe) {
         visualRef.current.innerHTML = safe;
       }
     }
-  }, [editorMode, selectedTemplateId]);
+  }, [editorMode, selectedTemplateId, activeVariant, abMode]);
 
   const eligibleContacts = useMemo(
     () =>
@@ -180,16 +223,23 @@ export const EmailPage: React.FC = () => {
 
   const visibleEligibleContacts = useMemo(() => {
     const q = recipientSearch.trim().toLowerCase();
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
     return eligibleContacts.filter((c) => {
       if (recipientTagFilter !== 'all' && !c.tags.includes(recipientTagFilter)) {
         return false;
+      }
+      if (cooldownFilter === 'never') {
+        if ((c.messagesSent ?? 0) > 0 || c.lastContactedAt) return false;
+      } else if (cooldownFilter === '7d' && c.lastContactedAt) {
+        if (now - new Date(c.lastContactedAt).getTime() < sevenDaysMs) return false;
       }
       if (q) {
         return c.name.toLowerCase().includes(q) || (c.email || '').toLowerCase().includes(q);
       }
       return true;
     });
-  }, [eligibleContacts, recipientSearch, recipientTagFilter]);
+  }, [eligibleContacts, recipientSearch, recipientTagFilter, cooldownFilter]);
 
   const recipientSet = useMemo(() => {
     const ids = new Set<number>(selectedContactIds);
@@ -210,16 +260,16 @@ export const EmailPage: React.FC = () => {
     eligibleContacts[0] || { name: 'Alex Rivera', email: 'alex@company.com' };
 
   const previewSubject = useMemo(
-    () => personalizeText(subject, sampleContact, { email: 'alex@company.com' }),
-    [subject, sampleContact]
+    () => personalizeText(activeSubject, sampleContact, { email: 'alex@company.com' }),
+    [activeSubject, sampleContact]
   );
 
   const previewBody = useMemo(
     () =>
       sanitizeEmailHtml(
-        personalizeText(body, sampleContact, { email: 'alex@company.com' })
+        personalizeText(activeBody, sampleContact, { email: 'alex@company.com' })
       ),
-    [body, sampleContact]
+    [activeBody, sampleContact]
   );
 
   const toggleTagSelection = (tag: string) => {
@@ -243,7 +293,7 @@ export const EmailPage: React.FC = () => {
       } else {
         document.execCommand(cmd, false);
       }
-      setBody(visualRef.current.innerHTML);
+      setActiveBody(visualRef.current.innerHTML);
       return;
     }
     const map: Record<string, [string, string]> = {
@@ -255,30 +305,30 @@ export const EmailPage: React.FC = () => {
     const [prefix, suffix] = map[cmd];
     const el = bodyRef.current;
     if (!el) {
-      setBody((prev) => `${prev}${prefix}text${suffix}`);
+      setActiveBody((prev) => `${prev}${prefix}text${suffix}`);
       return;
     }
     const start = el.selectionStart;
     const end = el.selectionEnd;
-    const selected = body.slice(start, end) || 'text';
-    setBody(`${body.slice(0, start)}${prefix}${selected}${suffix}${body.slice(end)}`);
+    const selected = activeBody.slice(start, end) || 'text';
+    setActiveBody(`${activeBody.slice(0, start)}${prefix}${selected}${suffix}${activeBody.slice(end)}`);
   };
 
   const insertToken = (token: string) => {
     if (editorMode === 'visual' && visualRef.current) {
       visualRef.current.focus();
       document.execCommand('insertText', false, token);
-      setBody(visualRef.current.innerHTML);
+      setActiveBody(visualRef.current.innerHTML);
     } else {
-      setBody((p) => `${p}${token}`);
+      setActiveBody((p) => `${p}${token}`);
     }
   };
 
   const insertCtaButton = () => {
     const buttonMarkup =
       '<p style="margin:16px 0;"><a href="https://example.com" style="display:inline-block;background-color:#2563eb;color:#ffffff;padding:10px 20px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px;">View Details</a></p>';
-    const next = sanitizeEmailHtml(`${body}${buttonMarkup}`);
-    setBody(next);
+    const next = sanitizeEmailHtml(`${activeBody}${buttonMarkup}`);
+    setActiveBody(next);
     if (editorMode === 'visual' && visualRef.current) {
       visualRef.current.innerHTML = next;
     }
@@ -288,34 +338,38 @@ export const EmailPage: React.FC = () => {
   const dailyLimit = profile?.dailySendLimit || 500;
   const overQuota = recipientSet.length > dailyLimit;
   const missingVarContacts = useMemo(
-    () => countMissingVariableContacts(`${subject} ${body}`, recipientSet),
-    [subject, body, recipientSet]
+    () =>
+      countMissingVariableContacts(
+        abMode ? `${subject} ${body} ${variantBSubject} ${variantBBody}` : `${subject} ${body}`,
+        recipientSet
+      ),
+    [abMode, subject, body, variantBSubject, variantBBody, recipientSet]
   );
 
   const handleSelectTemplate = (id: string) => {
     setSelectedTemplateId(id);
     const found = templates.find((t) => String(t.id) === id);
     if (found) {
-      if (found.subject) setSubject(found.subject);
+      if (found.subject) setActiveSubject(found.subject);
       const safe = sanitizeEmailHtml(found.body);
-      setBody(safe);
+      setActiveBody(safe);
       if (visualRef.current) visualRef.current.innerHTML = safe;
     }
   };
 
   const handleSaveAsDraft = async () => {
-    if (!body.trim()) return;
+    if (!activeBody.trim()) return;
     setSavingDraft(true);
     try {
       const draftTitle = campaignName.trim() || `Email Draft (${new Date().toLocaleDateString()})`;
       const res = await apiRequest<{ template: Template }>('/api/templates', {
         method: 'POST',
         body: JSON.stringify({
-          name: draftTitle,
+          name: abMode ? `${draftTitle} (${activeVariant})` : draftTitle,
           channel: 'email',
           templateCategory: 'draft',
-          subject,
-          body,
+          subject: activeSubject,
+          body: activeBody,
         }),
       });
       setTemplates((prev) => [res.template, ...prev]);
@@ -352,8 +406,8 @@ export const EmailPage: React.FC = () => {
             channel: 'email',
             fromEmail: (senderOverride || fromEmail).trim(),
             destination: testEmail.trim(),
-            subject,
-            body,
+            subject: activeSubject,
+            body: activeBody,
           }),
         }
       );
@@ -387,6 +441,18 @@ export const EmailPage: React.FC = () => {
       showToast('Missing fields', 'Provide campaign name, subject, and email body.', 'error');
       return;
     }
+    if (abMode && (!variantBSubject.trim() || !variantBBody.trim())) {
+      showToast('Variant B incomplete', 'Provide subject and body for Variant B.', 'error');
+      return;
+    }
+    if (abMode && recipientSet.length < 2) {
+      showToast(
+        'Need at least 2 recipients',
+        'A/B split testing requires at least 2 opted-in recipients.',
+        'error'
+      );
+      return;
+    }
     if (recipientSet.length === 0) {
       showToast('No opted-in recipients selected', 'Select at least one Email opted-in contact or group.', 'error');
       return;
@@ -398,9 +464,45 @@ export const EmailPage: React.FC = () => {
     setConfirmOpen(true);
   };
 
+  const splitCountA =
+    recipientSet.length >= 2
+      ? Math.max(
+          1,
+          Math.min(recipientSet.length - 1, Math.round((recipientSet.length * splitPercent) / 100))
+        )
+      : recipientSet.length;
+  const splitCountB = Math.max(0, recipientSet.length - splitCountA);
+
   const handleApproveAndSend = async () => {
     setSending(true);
     try {
+      if (abMode) {
+        const res = await apiRequest<{ variantA: Campaign; variantB: Campaign }>(
+          '/api/campaigns/ab-split',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              name: campaignName.trim(),
+              channel: 'email',
+              fromEmail: fromEmail.trim(),
+              variantA: { subject, body },
+              variantB: { subject: variantBSubject, body: variantBBody },
+              splitPercent,
+              contactIds: recipientSet.map((c) => c.id),
+              scheduledAt: scheduleEnabled ? new Date(scheduledAt).toISOString() : null,
+            }),
+          }
+        );
+        setConfirmOpen(false);
+        showToast(
+          scheduleEnabled ? 'Email A/B test scheduled' : 'Email A/B split test launched',
+          `${res.variantA.totalRecipients} in Variant A · ${res.variantB.totalRecipients} in Variant B`,
+          'success'
+        );
+        navigate('/campaigns');
+        return;
+      }
+
       const res = await apiRequest<{ campaign: Campaign }>('/api/campaigns', {
         method: 'POST',
         body: JSON.stringify({
@@ -526,16 +628,71 @@ export const EmailPage: React.FC = () => {
               </div>
             </div>
 
+            {/* Delivery Mode & A/B Variant Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100">
+              <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#F8FAFC] border border-slate-200 rounded-md">
+                <button
+                  type="button"
+                  onClick={() => setAbMode(false)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    !abMode ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Standard Broadcast
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAbMode(true)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    abMode ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  A/B Split Test
+                </button>
+              </div>
+
+              {abMode && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#F8FAFC] border border-slate-200 rounded-md">
+                    {(['A', 'B'] as const).map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => setActiveVariant(v)}
+                        className={`px-2.5 py-1 text-xs font-semibold rounded transition-colors ${
+                          activeVariant === v
+                            ? 'bg-white text-blue-600 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Variant {v}
+                      </button>
+                    ))}
+                  </div>
+                  <select
+                    value={splitPercent}
+                    onChange={(e) => setSplitPercent(Number(e.target.value))}
+                    aria-label="A/B Split Ratio"
+                    className="px-2 py-1 text-xs font-mono border border-slate-200 rounded-md bg-white text-slate-700"
+                  >
+                    <option value={50}>50% A / 50% B</option>
+                    <option value={30}>30% A / 70% B</option>
+                    <option value={70}>70% A / 30% B</option>
+                  </select>
+                </div>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Subject *
+                  {abMode ? `Variant ${activeVariant} Subject *` : 'Subject *'}
                 </label>
                 <input
                   type="text"
                   required
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
+                  value={activeSubject}
+                  onChange={(e) => setActiveSubject(e.target.value)}
                   placeholder="Subject line..."
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                 />
@@ -563,7 +720,9 @@ export const EmailPage: React.FC = () => {
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                 <div className="flex items-center gap-2">
-                  <label className="text-xs font-medium text-slate-700">Email Body *</label>
+                  <label className="text-xs font-medium text-slate-700">
+                    {abMode ? `Variant ${activeVariant} Body *` : 'Email Body *'}
+                  </label>
                   <div className="inline-flex p-0.5 bg-slate-100 rounded-md">
                     <button
                       type="button"
@@ -671,7 +830,7 @@ export const EmailPage: React.FC = () => {
                   ref={visualRef}
                   contentEditable
                   suppressContentEditableWarning
-                  onInput={(e) => setBody(e.currentTarget.innerHTML)}
+                  onInput={(e) => setActiveBody(e.currentTarget.innerHTML)}
                   className="min-h-[180px] w-full px-3.5 py-3 text-sm text-slate-800 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 leading-relaxed prose prose-sm max-w-none"
                 />
               ) : (
@@ -679,8 +838,8 @@ export const EmailPage: React.FC = () => {
                   ref={bodyRef}
                   rows={7}
                   required
-                  value={body}
-                  onChange={(e) => setBody(e.target.value)}
+                  value={activeBody}
+                  onChange={(e) => setActiveBody(e.target.value)}
                   className="w-full px-3.5 py-2.5 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                 />
               )}
@@ -790,27 +949,41 @@ export const EmailPage: React.FC = () => {
                     ))}
                   </select>
                 )}
+                <select
+                  value={cooldownFilter}
+                  onChange={(e) => setCooldownFilter(e.target.value as 'all' | '7d' | 'never')}
+                  aria-label="Audience fatigue cooldown filter"
+                  className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-700"
+                >
+                  <option value="all">All eligible</option>
+                  <option value="7d">Not messaged in 7d</option>
+                  <option value="never">Never messaged</option>
+                </select>
                 <button
                   type="button"
-                  onClick={() =>
-                    setSelectedContactIds(
-                      selectedContactIds.length === eligibleContacts.length
-                        ? []
-                        : eligibleContacts.map((c) => c.id)
-                    )
-                  }
+                  onClick={() => {
+                    const pool = visibleEligibleContacts;
+                    const allVisibleSelected =
+                      pool.length > 0 && pool.every((c) => selectedContactIds.includes(c.id));
+                    setSelectedContactIds((prev) =>
+                      allVisibleSelected
+                        ? prev.filter((id) => !pool.some((c) => c.id === id))
+                        : Array.from(new Set([...prev, ...pool.map((c) => c.id)]))
+                    );
+                  }}
                   className="text-xs font-semibold text-blue-600 hover:text-blue-700 whitespace-nowrap"
                 >
-                  {selectedContactIds.length === eligibleContacts.length && eligibleContacts.length > 0
-                    ? 'Clear contacts'
-                    : 'Select all eligible'}
+                  {visibleEligibleContacts.length > 0 &&
+                  visibleEligibleContacts.every((c) => selectedContactIds.includes(c.id))
+                    ? 'Clear visible'
+                    : `Select visible (${visibleEligibleContacts.length})`}
                 </button>
               </div>
 
               <div className="max-h-44 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
                 {visibleEligibleContacts.length === 0 ? (
                   <div className="p-4 text-xs text-slate-500 text-center">
-                    No matching Email opted-in contacts. Enable Email consent in Contacts.
+                    No matching Email opted-in contacts. Adjust filters or enable Email consent in Contacts.
                   </div>
                 ) : (
                   visibleEligibleContacts.map((c) => {
@@ -820,7 +993,7 @@ export const EmailPage: React.FC = () => {
                     return (
                       <label
                         key={c.id}
-                        className="flex items-center justify-between px-3.5 py-2.5 text-sm hover:bg-slate-50 cursor-pointer"
+                        className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm hover:bg-slate-50 cursor-pointer"
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <input
@@ -837,7 +1010,12 @@ export const EmailPage: React.FC = () => {
                           />
                           <span className="font-medium text-slate-800 truncate">{c.name}</span>
                         </div>
-                        <span className="text-xs font-mono text-slate-500">{c.email}</span>
+                        <span className="text-[11px] font-mono text-slate-500 whitespace-nowrap tabular-nums">
+                          {c.email} ·{' '}
+                          {c.lastContactedAt
+                            ? `Last ${new Date(c.lastContactedAt).toLocaleDateString()}`
+                            : 'Never'}
+                        </span>
                       </label>
                     );
                   })
@@ -900,9 +1078,27 @@ export const EmailPage: React.FC = () => {
         <div className="lg:col-span-5 space-y-5">
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-5 py-3 border-b border-slate-200 bg-[#F8FAFC] flex items-center justify-between gap-2">
-              <h3 className="font-display text-sm font-semibold text-slate-900">
-                Preview
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  Preview
+                </h3>
+                {abMode && (
+                  <div className="inline-flex items-center gap-0.5 p-0.5 bg-white border border-slate-200 rounded">
+                    {(['A', 'B'] as const).map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => setActiveVariant(v)}
+                        className={`px-1.5 py-0.5 text-[10px] font-semibold rounded ${
+                          activeVariant === v ? 'bg-blue-50 text-blue-700' : 'text-slate-500'
+                        }`}
+                      >
+                        {v}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               <div className="flex items-center gap-2">
                 {recipientSet.length > 1 && (
                   <div className="inline-flex items-center border border-slate-200 rounded-md bg-white">
@@ -1057,7 +1253,28 @@ export const EmailPage: React.FC = () => {
                     {recipientSet.length}
                   </span>
                 </div>
+                {abMode && (
+                  <div className="flex justify-between py-1.5 border-b border-slate-100">
+                    <span className="text-slate-500">A/B Split Allocation</span>
+                    <span className="font-mono text-xs text-slate-800 tabular-nums">
+                      {splitCountA} Variant A · {splitCountB} Variant B ({splitPercent}/{100 - splitPercent})
+                    </span>
+                  </div>
+                )}
               </div>
+
+              {abMode && (
+                <div className="space-y-1.5 text-xs bg-[#F8FAFC] border border-slate-200 rounded-lg p-3">
+                  <p className="font-medium text-slate-800 truncate">
+                    <span className="font-mono text-blue-600 mr-1.5">A:</span>
+                    {personalizeText(subject, sampleContact, { email: 'alex@company.com' })}
+                  </p>
+                  <p className="font-medium text-slate-800 truncate">
+                    <span className="font-mono text-blue-600 mr-1.5">B:</span>
+                    {personalizeText(variantBSubject, sampleContact, { email: 'alex@company.com' })}
+                  </p>
+                </div>
+              )}
 
               <div className="flex justify-end gap-2.5 pt-2">
                 <button

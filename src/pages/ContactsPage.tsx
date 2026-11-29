@@ -882,6 +882,11 @@ export const ContactsPage: React.FC = () => {
                             <p className="text-xs text-slate-500 font-mono">
                               {[c.phone, c.email].filter(Boolean).join(' · ')}
                             </p>
+                            <p className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
+                              {(c.messagesSent ?? 0) > 0
+                                ? `${c.messagesSent} sent · Last ${new Date(c.lastContactedAt!).toLocaleDateString()}`
+                                : 'Never contacted'}
+                            </p>
                           </td>
                           <td className="py-3.5 px-4 text-xs text-slate-600">
                             <p className="truncate max-w-[180px]">{groupNames || 'Unassigned'}</p>
@@ -1043,6 +1048,20 @@ export const ContactsPage: React.FC = () => {
                   <span className="text-xs text-slate-500">Tags</span>
                   <span className="text-xs text-slate-700">
                     {inspectedContact.tags.length > 0 ? inspectedContact.tags.join(' · ') : 'None'}
+                  </span>
+                </div>
+                <div className="flex justify-between py-2 border-b border-slate-100">
+                  <span className="text-xs text-slate-500">Messages Sent</span>
+                  <span className="font-mono text-xs text-slate-900 tabular-nums">
+                    {inspectedContact.messagesSent ?? 0}
+                  </span>
+                </div>
+                <div className="flex justify-between py-2 border-b border-slate-100">
+                  <span className="text-xs text-slate-500">Last Contacted</span>
+                  <span className="font-mono text-xs text-slate-700 tabular-nums">
+                    {inspectedContact.lastContactedAt
+                      ? new Date(inspectedContact.lastContactedAt).toLocaleString()
+                      : 'Never contacted'}
                   </span>
                 </div>
               </div>

@@ -835,12 +835,48 @@ app.delete('/api/groups/:id', requireAuth, async (req: AuthRequest, res) => {
 app.get('/api/contacts', requireAuth, async (req: AuthRequest, res) => {
   try {
     const dbUser = await resolveDbUser(req);
-    const rows = await db
-      .select()
-      .from(contacts)
-      .where(eq(contacts.userId, dbUser.id))
-      .orderBy(desc(contacts.createdAt));
-    res.json({ contacts: rows });
+    const [rows, outreachRows] = await Promise.all([
+      db
+        .select()
+        .from(contacts)
+        .where(eq(contacts.userId, dbUser.id))
+        .orderBy(desc(contacts.createdAt)),
+      db
+        .select({
+          contactId: campaignRecipients.contactId,
+          updatedAt: campaignRecipients.updatedAt,
+          status: campaignRecipients.status,
+        })
+        .from(campaignRecipients)
+        .innerJoin(campaigns, eq(campaignRecipients.campaignId, campaigns.id))
+        .where(eq(campaigns.userId, dbUser.id)),
+    ]);
+
+    const telemetry = new Map<number, { lastContactedAt: Date | null; messagesSent: number }>();
+    for (const r of outreachRows) {
+      if (!r.contactId || r.status === 'queued') continue;
+      const existing = telemetry.get(r.contactId);
+      const dt = r.updatedAt ? new Date(r.updatedAt) : null;
+      if (!existing) {
+        telemetry.set(r.contactId, { lastContactedAt: dt, messagesSent: 1 });
+      } else {
+        existing.messagesSent += 1;
+        if (dt && (!existing.lastContactedAt || dt > existing.lastContactedAt)) {
+          existing.lastContactedAt = dt;
+        }
+      }
+    }
+
+    const enriched = rows.map((c) => {
+      const stats = telemetry.get(c.id);
+      return {
+        ...c,
+        lastContactedAt: stats?.lastContactedAt ? stats.lastContactedAt.toISOString() : null,
+        messagesSent: stats?.messagesSent || 0,
+      };
+    });
+
+    res.json({ contacts: enriched });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to fetch contacts' });
   }
@@ -1599,6 +1635,175 @@ app.post('/api/campaigns', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+// A/B Split Campaign Dispatch
+app.post('/api/campaigns/ab-split', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await resolveDbUser(req);
+    const {
+      name,
+      channel,
+      fromEmail,
+      variantA,
+      variantB,
+      splitPercent = 50,
+      contactIds,
+      scheduledAt,
+    } = req.body;
+
+    if (!name || !channel || !variantA?.body || !variantB?.body) {
+      return res.status(400).json({
+        error: 'Campaign name, channel, and message content for both Variant A and Variant B are required.',
+      });
+    }
+
+    const [integration] = await db
+      .select()
+      .from(integrations)
+      .where(eq(integrations.userId, dbUser.id))
+      .limit(1);
+
+    if (channel === 'email' && !fromEmail && !integration?.emailFromAddress) {
+      return res.status(400).json({
+        error: 'EMAIL_NOT_CONFIGURED',
+        message: 'Connect a sender email address before sending an email campaign.',
+      });
+    }
+
+    const ids: number[] = Array.isArray(contactIds)
+      ? contactIds.map((id: unknown) => Number(id)).filter(Boolean)
+      : [];
+
+    const selectedContacts = ids.length
+      ? await db
+          .select()
+          .from(contacts)
+          .where(and(eq(contacts.userId, dbUser.id), inArray(contacts.id, ids)))
+      : [];
+
+    const eligibleContacts = selectedContacts.filter((c) => {
+      if (channel === 'whatsapp') {
+        return c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone);
+      }
+      return c.emailOptIn && !c.suppressedEmail && !c.emailUnsubscribedAt && Boolean(c.email);
+    });
+
+    if (eligibleContacts.length < 2) {
+      return res.status(400).json({
+        error: 'Select at least 2 opted-in recipients to run an A/B split campaign.',
+      });
+    }
+
+    if (eligibleContacts.length > dbUser.dailySendLimit) {
+      return res.status(400).json({
+        error: `Recipient count (${eligibleContacts.length}) exceeds your configured daily limit (${dbUser.dailySendLimit}).`,
+      });
+    }
+
+    // Deterministic unbiased shuffle before splitting
+    const poolContacts = [...eligibleContacts];
+    for (let i = poolContacts.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [poolContacts[i], poolContacts[j]] = [poolContacts[j], poolContacts[i]];
+    }
+
+    const pct = Math.max(10, Math.min(90, Number(splitPercent) || 50));
+    const countA = Math.max(
+      1,
+      Math.min(poolContacts.length - 1, Math.round((poolContacts.length * pct) / 100))
+    );
+    const groupA = poolContacts.slice(0, countA);
+    const groupB = poolContacts.slice(countA);
+
+    const isScheduled = Boolean(scheduledAt && new Date(scheduledAt).getTime() > Date.now() + 5000);
+    const executionMode =
+      channel === 'whatsapp'
+        ? integration?.whatsappConnected && integration.whatsappMode === 'live'
+          ? 'live'
+          : 'demo'
+        : integration?.emailConnected && integration.emailMode === 'live'
+          ? 'live'
+          : 'demo';
+
+    const resolvedFromEmail =
+      channel === 'email'
+        ? String(fromEmail || integration?.emailFromAddress || dbUser.email).trim()
+        : null;
+    const appBaseUrl = getAppBaseUrl(req);
+
+    const createVariant = async (
+      suffix: string,
+      variantSubject: string | undefined,
+      variantBody: string,
+      subset: typeof eligibleContacts
+    ) => {
+      const [created] = await db
+        .insert(campaigns)
+        .values({
+          userId: dbUser.id,
+          name: `${String(name).trim()} · ${suffix}`,
+          channel: channel === 'email' ? 'email' : 'whatsapp',
+          fromEmail: resolvedFromEmail,
+          subject:
+            channel === 'email'
+              ? String(variantSubject || 'Update from ConnectFlow')
+              : null,
+          body: String(variantBody),
+          executionMode,
+          status: isScheduled ? 'scheduled' : 'sending',
+          scheduledAt: isScheduled ? new Date(scheduledAt) : null,
+          totalRecipients: subset.length,
+        })
+        .returning();
+
+      await db.insert(campaignRecipients).values(
+        subset.map((c) => ({
+          campaignId: created.id,
+          contactId: c.id,
+          contactName: c.name,
+          destination: channel === 'whatsapp' ? c.phone! : c.email!,
+          renderedBody: personalizeMessage(String(variantBody), c),
+          status: 'queued',
+          isSimulated: executionMode === 'demo',
+        }))
+      );
+
+      if (isScheduled) {
+        const delayMs = new Date(scheduledAt).getTime() - Date.now();
+        if (delayMs > 0 && delayMs < 24 * 60 * 60 * 1000) {
+          setTimeout(() => {
+            void executeCampaignById(created.id, appBaseUrl);
+          }, delayMs);
+        }
+        return created;
+      }
+
+      await executeCampaignById(created.id, appBaseUrl);
+      const [done] = await db
+        .select()
+        .from(campaigns)
+        .where(eq(campaigns.id, created.id))
+        .limit(1);
+      return done || created;
+    };
+
+    const [campaignA, campaignB] = await Promise.all([
+      createVariant('Variant A', variantA.subject, variantA.body, groupA),
+      createVariant('Variant B', variantB.subject, variantB.body, groupB),
+    ]);
+
+    await db.insert(auditLogs).values({
+      userId: dbUser.id,
+      action: 'ab_test_launched',
+      channel: channel === 'email' ? 'email' : 'whatsapp',
+      details: `Launched A/B split "${String(name).trim()}" (${groupA.length} A / ${groupB.length} B recipients).`,
+    });
+
+    res.status(201).json({ variantA: campaignA, variantB: campaignB });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Failed to launch A/B split campaign' });
+  }
+});
+
 app.post('/api/campaigns/:id/duplicate', requireAuth, async (req: AuthRequest, res) => {
   try {
     const dbUser = await resolveDbUser(req);
@@ -1792,6 +1997,34 @@ app.patch('/api/campaigns/:id', requireAuth, async (req: AuthRequest, res) => {
     res.json({ campaign: updated });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to update scheduled campaign' });
+  }
+});
+
+app.delete('/api/campaigns/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await resolveDbUser(req);
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid campaign ID' });
+
+    const deleted = await db
+      .delete(campaigns)
+      .where(and(eq(campaigns.id, id), eq(campaigns.userId, dbUser.id)))
+      .returning({ id: campaigns.id, name: campaigns.name, channel: campaigns.channel });
+
+    if (!deleted.length) {
+      return res.status(404).json({ error: 'Campaign not found' });
+    }
+
+    await db.insert(auditLogs).values({
+      userId: dbUser.id,
+      action: 'campaign_deleted',
+      channel: deleted[0].channel,
+      details: `Deleted campaign "${deleted[0].name}".`,
+    });
+
+    res.json({ ok: true });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Failed to delete campaign' });
   }
 });
 

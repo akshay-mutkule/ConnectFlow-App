@@ -92,8 +92,16 @@ export const WhatsAppPage: React.FC = () => {
   const [selectedGroupIds, setSelectedGroupIds] = useState<number[]>([]);
   const [recipientSearch, setRecipientSearch] = useState('');
   const [recipientTagFilter, setRecipientTagFilter] = useState('all');
+  const [cooldownFilter, setCooldownFilter] = useState<'all' | '7d' | 'never'>('all');
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [scheduledAt, setScheduledAt] = useState('');
+
+  const [abMode, setAbMode] = useState(false);
+  const [activeVariant, setActiveVariant] = useState<'A' | 'B'>('A');
+  const [variantBBody, setVariantBBody] = useState(
+    'Hi {{first_name | there}},\n\nQuick follow-up from our team — let us know if you would like more details.\n\nReply anytime!'
+  );
+  const [splitPercent, setSplitPercent] = useState<number>(50);
 
   const [testPhone, setTestPhone] = useState('');
   const [testSending, setTestSending] = useState(false);
@@ -131,6 +139,7 @@ export const WhatsAppPage: React.FC = () => {
         }
 
         const fromCampaignId = searchParams.get('fromCampaign');
+        const segment = searchParams.get('segment');
         if (fromCampaignId) {
           try {
             const campRes = await apiRequest<{
@@ -138,7 +147,13 @@ export const WhatsAppPage: React.FC = () => {
               recipients: CampaignRecipient[];
             }>(`/api/campaigns/${fromCampaignId}`);
             if (campRes.campaign.channel === 'whatsapp') {
-              setCampaignName(`${campRes.campaign.name} (Relaunch)`);
+              const suffix =
+                segment === 'issues'
+                  ? ' (Issues Follow-Up)'
+                  : segment === 'delivered'
+                    ? ' (Follow-Up)'
+                    : ' (Relaunch)';
+              setCampaignName(`${campRes.campaign.name}${suffix}`);
               setBody(campRes.campaign.body);
               if (campRes.campaign.templateId) {
                 setSelectedTemplateId(String(campRes.campaign.templateId));
@@ -148,9 +163,18 @@ export const WhatsAppPage: React.FC = () => {
                   .filter((c) => c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone))
                   .map((c) => c.id)
               );
+              const filteredSourceRecipients = campRes.recipients.filter((r) => {
+                if (segment === 'delivered') {
+                  return r.status === 'delivered' || r.status === 'read' || r.status === 'sent';
+                }
+                if (segment === 'issues') {
+                  return r.status === 'failed' || r.status === 'bounced';
+                }
+                return true;
+              });
               const preselected = Array.from(
                 new Set(
-                  campRes.recipients
+                  filteredSourceRecipients
                     .map((r) => r.contactId)
                     .filter((id): id is number => Boolean(id) && eligibleIdSet.has(id!))
                 )
@@ -180,16 +204,23 @@ export const WhatsAppPage: React.FC = () => {
 
   const visibleEligibleContacts = useMemo(() => {
     const q = recipientSearch.trim().toLowerCase();
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
     return eligibleContacts.filter((c) => {
       if (recipientTagFilter !== 'all' && !c.tags.includes(recipientTagFilter)) {
         return false;
+      }
+      if (cooldownFilter === 'never') {
+        if ((c.messagesSent ?? 0) > 0 || c.lastContactedAt) return false;
+      } else if (cooldownFilter === '7d' && c.lastContactedAt) {
+        if (now - new Date(c.lastContactedAt).getTime() < sevenDaysMs) return false;
       }
       if (q) {
         return c.name.toLowerCase().includes(q) || (c.phone || '').toLowerCase().includes(q);
       }
       return true;
     });
-  }, [eligibleContacts, recipientSearch, recipientTagFilter]);
+  }, [eligibleContacts, recipientSearch, recipientTagFilter, cooldownFilter]);
 
   const recipientSet = useMemo(() => {
     const ids = new Set<number>(selectedContactIds);
@@ -203,6 +234,15 @@ export const WhatsAppPage: React.FC = () => {
     return eligibleContacts.filter((c) => ids.has(c.id));
   }, [eligibleContacts, selectedContactIds, selectedGroupIds]);
 
+  const activeBody = abMode && activeVariant === 'B' ? variantBBody : body;
+  const setActiveBody = (updater: string | ((prev: string) => string)) => {
+    if (abMode && activeVariant === 'B') {
+      setVariantBBody(updater);
+    } else {
+      setBody(updater);
+    }
+  };
+
   const activePreviewIdx =
     recipientSet.length > 0 ? Math.min(previewIndex, recipientSet.length - 1) : 0;
 
@@ -210,8 +250,8 @@ export const WhatsAppPage: React.FC = () => {
     eligibleContacts[0] || { name: 'Alex Rivera', phone: '+15550192834' };
 
   const previewText = useMemo(
-    () => personalizeText(body, sampleContact, { phone: '+15550192834' }),
-    [body, sampleContact]
+    () => personalizeText(activeBody, sampleContact, { phone: '+15550192834' }),
+    [activeBody, sampleContact]
   );
 
   const selectedTemplate = useMemo(
@@ -238,14 +278,14 @@ export const WhatsAppPage: React.FC = () => {
   const applyWhatsAppFormat = (marker: '*' | '_' | '~' | '`') => {
     const el = bodyRef.current;
     if (!el) {
-      setBody((prev) => `${prev}${marker}text${marker}`);
+      setActiveBody((prev) => `${prev}${marker}text${marker}`);
       return;
     }
     const start = el.selectionStart;
     const end = el.selectionEnd;
-    const selected = body.slice(start, end) || 'text';
-    const next = `${body.slice(0, start)}${marker}${selected}${marker}${body.slice(end)}`;
-    setBody(next);
+    const selected = activeBody.slice(start, end) || 'text';
+    const next = `${activeBody.slice(0, start)}${marker}${selected}${marker}${activeBody.slice(end)}`;
+    setActiveBody(next);
     requestAnimationFrame(() => {
       el.focus();
       el.setSelectionRange(start + 1, start + 1 + selected.length);
@@ -256,29 +296,33 @@ export const WhatsAppPage: React.FC = () => {
     setSelectedTemplateId(id);
     const found = templates.find((t) => String(t.id) === id);
     if (found) {
-      setBody(found.body);
+      setActiveBody(found.body);
     }
   };
 
   const dailyLimit = profile?.dailySendLimit || 500;
   const overQuota = recipientSet.length > dailyLimit;
   const missingVarContacts = useMemo(
-    () => countMissingVariableContacts(body, recipientSet),
-    [body, recipientSet]
+    () =>
+      countMissingVariableContacts(
+        abMode ? `${body}\n${variantBBody}` : body,
+        recipientSet
+      ),
+    [abMode, body, variantBBody, recipientSet]
   );
 
   const handleSaveAsDraft = async () => {
-    if (!body.trim()) return;
+    if (!activeBody.trim()) return;
     setSavingDraft(true);
     try {
       const draftTitle = campaignName.trim() || `WhatsApp Draft (${new Date().toLocaleDateString()})`;
       const res = await apiRequest<{ template: Template }>('/api/templates', {
         method: 'POST',
         body: JSON.stringify({
-          name: draftTitle,
+          name: abMode ? `${draftTitle} (${activeVariant})` : draftTitle,
           channel: 'whatsapp',
           templateCategory: 'draft',
-          body,
+          body: activeBody,
         }),
       });
       setTemplates((prev) => [res.template, ...prev]);
@@ -304,7 +348,7 @@ export const WhatsAppPage: React.FC = () => {
           body: JSON.stringify({
             channel: 'whatsapp',
             destination: testPhone.trim(),
-            body,
+            body: activeBody,
           }),
         }
       );
@@ -326,8 +370,22 @@ export const WhatsAppPage: React.FC = () => {
       showToast('Campaign name required', 'Give your WhatsApp campaign a descriptive name.', 'error');
       return;
     }
-    if (!body.trim()) {
-      showToast('Message required', 'Write a message before sending.', 'error');
+    if (!body.trim() || (abMode && !variantBBody.trim())) {
+      showToast(
+        'Message required',
+        abMode
+          ? 'Write message content for both Variant A and Variant B.'
+          : 'Write a message before sending.',
+        'error'
+      );
+      return;
+    }
+    if (abMode && recipientSet.length < 2) {
+      showToast(
+        'Need at least 2 recipients',
+        'A/B split testing requires at least 2 opted-in contacts.',
+        'error'
+      );
       return;
     }
     if (recipientSet.length === 0) {
@@ -341,9 +399,44 @@ export const WhatsAppPage: React.FC = () => {
     setConfirmOpen(true);
   };
 
+  const splitCountA =
+    recipientSet.length >= 2
+      ? Math.max(
+          1,
+          Math.min(recipientSet.length - 1, Math.round((recipientSet.length * splitPercent) / 100))
+        )
+      : recipientSet.length;
+  const splitCountB = Math.max(0, recipientSet.length - splitCountA);
+
   const handleApproveAndSend = async () => {
     setSending(true);
     try {
+      if (abMode) {
+        const res = await apiRequest<{ variantA: Campaign; variantB: Campaign }>(
+          '/api/campaigns/ab-split',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              name: campaignName.trim(),
+              channel: 'whatsapp',
+              variantA: { body },
+              variantB: { body: variantBBody },
+              splitPercent,
+              contactIds: recipientSet.map((c) => c.id),
+              scheduledAt: scheduleEnabled ? new Date(scheduledAt).toISOString() : null,
+            }),
+          }
+        );
+        setConfirmOpen(false);
+        showToast(
+          scheduleEnabled ? 'A/B split test scheduled' : 'A/B split test launched',
+          `${res.variantA.totalRecipients} in Variant A · ${res.variantB.totalRecipients} in Variant B`,
+          'success'
+        );
+        navigate('/campaigns');
+        return;
+      }
+
       const res = await apiRequest<{ campaign: Campaign }>('/api/campaigns', {
         method: 'POST',
         body: JSON.stringify({
@@ -463,12 +556,67 @@ export const WhatsAppPage: React.FC = () => {
               </div>
             </div>
 
+            {/* Delivery Mode & A/B Variant Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100">
+              <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#F8FAFC] border border-slate-200 rounded-md">
+                <button
+                  type="button"
+                  onClick={() => setAbMode(false)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    !abMode ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Standard Broadcast
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAbMode(true)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    abMode ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  A/B Split Test
+                </button>
+              </div>
+
+              {abMode && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#F8FAFC] border border-slate-200 rounded-md">
+                    {(['A', 'B'] as const).map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => setActiveVariant(v)}
+                        className={`px-2.5 py-1 text-xs font-semibold rounded transition-colors ${
+                          activeVariant === v
+                            ? 'bg-white text-emerald-700 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Variant {v}
+                      </button>
+                    ))}
+                  </div>
+                  <select
+                    value={splitPercent}
+                    onChange={(e) => setSplitPercent(Number(e.target.value))}
+                    aria-label="A/B Split Ratio"
+                    className="px-2 py-1 text-xs font-mono border border-slate-200 rounded-md bg-white text-slate-700"
+                  >
+                    <option value={50}>50% A / 50% B</option>
+                    <option value={30}>30% A / 70% B</option>
+                    <option value={70}>70% A / 30% B</option>
+                  </select>
+                </div>
+              )}
+            </div>
+
             {/* Message Composer */}
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                 <div className="flex items-center gap-1.5">
                   <label className="text-xs font-medium text-slate-700 mr-1">
-                    Message Content *
+                    {abMode ? `Variant ${activeVariant} Message *` : 'Message Content *'}
                   </label>
                   <button
                     type="button"
@@ -506,7 +654,7 @@ export const WhatsAppPage: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setBody((p) => `${p}{{first_name | there}}`)}
+                    onClick={() => setActiveBody((p) => `${p}{{first_name | there}}`)}
                     title="Inserts first name with 'there' fallback if missing"
                     className="px-2 py-0.5 text-[11px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100"
                   >
@@ -514,14 +662,14 @@ export const WhatsAppPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setBody((p) => `${p}{{name}}`)}
+                    onClick={() => setActiveBody((p) => `${p}{{name}}`)}
                     className="px-2 py-0.5 text-[11px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100"
                   >
                     + {'{{name}}'}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setBody((p) => `${p}{{phone}}`)}
+                    onClick={() => setActiveBody((p) => `${p}{{phone}}`)}
                     className="px-2 py-0.5 text-[11px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100"
                   >
                     + {'{{phone}}'}
@@ -541,22 +689,22 @@ export const WhatsAppPage: React.FC = () => {
                 ref={bodyRef}
                 rows={6}
                 required
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
+                value={activeBody}
+                onChange={(e) => setActiveBody(e.target.value)}
                 className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 leading-relaxed"
               />
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 mt-1.5">
                 <span>Approved Meta templates apply outside 24h customer service windows.</span>
                 <span
                   className={`font-mono tabular-nums ${
-                    body.length > 4096
+                    activeBody.length > 4096
                       ? 'text-red-600 font-semibold'
-                      : body.length > 1024
+                      : activeBody.length > 1024
                         ? 'text-amber-700'
                         : 'text-slate-500'
                   }`}
                 >
-                  {body.length} / 4096 chars
+                  {activeBody.length} / 4096 chars
                 </span>
               </div>
             </div>
@@ -680,27 +828,41 @@ export const WhatsAppPage: React.FC = () => {
                       ))}
                     </select>
                   )}
+                  <select
+                    value={cooldownFilter}
+                    onChange={(e) => setCooldownFilter(e.target.value as 'all' | '7d' | 'never')}
+                    aria-label="Audience fatigue cooldown filter"
+                    className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-700"
+                  >
+                    <option value="all">All eligible</option>
+                    <option value="7d">Not messaged in 7d</option>
+                    <option value="never">Never messaged</option>
+                  </select>
                   <button
                     type="button"
-                    onClick={() =>
-                      setSelectedContactIds(
-                        selectedContactIds.length === eligibleContacts.length
-                          ? []
-                          : eligibleContacts.map((c) => c.id)
-                      )
-                    }
+                    onClick={() => {
+                      const pool = visibleEligibleContacts;
+                      const allVisibleSelected =
+                        pool.length > 0 && pool.every((c) => selectedContactIds.includes(c.id));
+                      setSelectedContactIds((prev) =>
+                        allVisibleSelected
+                          ? prev.filter((id) => !pool.some((c) => c.id === id))
+                          : Array.from(new Set([...prev, ...pool.map((c) => c.id)]))
+                      );
+                    }}
                     className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
                   >
-                    {selectedContactIds.length === eligibleContacts.length && eligibleContacts.length > 0
-                      ? 'Clear contacts'
-                      : 'Select all eligible'}
+                    {visibleEligibleContacts.length > 0 &&
+                    visibleEligibleContacts.every((c) => selectedContactIds.includes(c.id))
+                      ? 'Clear visible'
+                      : `Select visible (${visibleEligibleContacts.length})`}
                   </button>
                 </div>
 
                 <div className="max-h-44 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
                   {visibleEligibleContacts.length === 0 ? (
                     <div className="p-4 text-xs text-slate-500 text-center">
-                      No matching WhatsApp opted-in contacts. Enable opt-in consent in Contacts.
+                      No matching WhatsApp opted-in contacts. Adjust filters or enable opt-in consent in Contacts.
                     </div>
                   ) : (
                     visibleEligibleContacts.map((c) => {
@@ -710,7 +872,7 @@ export const WhatsAppPage: React.FC = () => {
                       return (
                         <label
                           key={c.id}
-                          className="flex items-center justify-between px-3.5 py-2.5 text-sm hover:bg-slate-50 cursor-pointer"
+                          className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm hover:bg-slate-50 cursor-pointer"
                         >
                           <div className="flex items-center gap-3 min-w-0">
                             <input
@@ -727,7 +889,12 @@ export const WhatsAppPage: React.FC = () => {
                             />
                             <span className="font-medium text-slate-800 truncate">{c.name}</span>
                           </div>
-                          <span className="text-xs font-mono text-slate-500">{c.phone}</span>
+                          <span className="text-[11px] font-mono text-slate-500 whitespace-nowrap tabular-nums">
+                            {c.phone} ·{' '}
+                            {c.lastContactedAt
+                              ? `Last ${new Date(c.lastContactedAt).toLocaleDateString()}`
+                              : 'Never'}
+                          </span>
                         </label>
                       );
                     })
@@ -791,9 +958,27 @@ export const WhatsAppPage: React.FC = () => {
         <div className="lg:col-span-5 space-y-5">
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="font-display text-sm font-semibold text-slate-900">
-                Preview
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  Preview
+                </h3>
+                {abMode && (
+                  <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#F8FAFC] border border-slate-200 rounded">
+                    {(['A', 'B'] as const).map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => setActiveVariant(v)}
+                        className={`px-1.5 py-0.5 text-[10px] font-semibold rounded ${
+                          activeVariant === v ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-500'
+                        }`}
+                      >
+                        {v}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               <div className="flex items-center gap-1.5">
                 {recipientSet.length > 1 && (
                   <div className="inline-flex items-center border border-slate-200 rounded-md bg-[#F8FAFC]">
@@ -924,6 +1109,14 @@ export const WhatsAppPage: React.FC = () => {
                     {recipientSet.length}
                   </span>
                 </div>
+                {abMode && (
+                  <div className="flex justify-between py-1.5 border-b border-slate-100">
+                    <span className="text-slate-500">A/B Split Allocation</span>
+                    <span className="font-mono text-xs text-slate-800 tabular-nums">
+                      {splitCountA} Variant A · {splitCountB} Variant B ({splitPercent}/{100 - splitPercent})
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between py-1.5 border-b border-slate-100">
                   <span className="text-slate-500">Delivery Timing</span>
                   <span className="font-medium text-slate-900">
@@ -932,9 +1125,26 @@ export const WhatsAppPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 whitespace-pre-wrap max-h-32 overflow-y-auto">
-                {previewText}
-              </div>
+              {abMode ? (
+                <div className="grid grid-cols-1 gap-2 max-h-44 overflow-y-auto">
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 whitespace-pre-wrap">
+                    <p className="text-[10px] font-mono uppercase text-emerald-700 font-semibold mb-1">
+                      Variant A ({splitCountA})
+                    </p>
+                    {personalizeText(body, sampleContact, { phone: '+15550192834' })}
+                  </div>
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 whitespace-pre-wrap">
+                    <p className="text-[10px] font-mono uppercase text-emerald-700 font-semibold mb-1">
+                      Variant B ({splitCountB})
+                    </p>
+                    {personalizeText(variantBBody, sampleContact, { phone: '+15550192834' })}
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 whitespace-pre-wrap max-h-32 overflow-y-auto">
+                  {previewText}
+                </div>
+              )}
 
               <div className="flex justify-end gap-2.5 pt-2">
                 <button
