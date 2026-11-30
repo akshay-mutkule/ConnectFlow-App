@@ -158,6 +158,10 @@ export interface DashboardData {
     suppressedCount: number;
     whatsappOptOutCount: number;
   };
+  quota?: {
+    todaySent: number;
+    dailyLimit: number;
+  };
   dailyTrend?: DailyTrendPoint[];
   recentCampaigns: Campaign[];
   recentActivity: AuditLog[];

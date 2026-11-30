@@ -665,6 +665,12 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
       bucket.failed += c.failedCount + c.bouncedCount;
     }
 
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const todaySent = allUserCampaigns
+      .filter((c) => new Date(c.createdAt) >= startOfToday)
+      .reduce((acc, c) => acc + c.sentCount, 0);
+
     res.json({
       range: rangeParam,
       stats: {
@@ -682,6 +688,10 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
         scheduledCount: userCampaigns.filter((c) => c.status === 'scheduled' || c.status === 'paused').length,
         suppressedCount: userContacts.filter((c) => c.suppressedEmail || Boolean(c.emailUnsubscribedAt)).length,
         whatsappOptOutCount: userContacts.filter((c) => Boolean(c.whatsappOptOutAt)).length,
+      },
+      quota: {
+        todaySent,
+        dailyLimit: dbUser.dailySendLimit,
       },
       dailyTrend: Array.from(trendMap.values()),
       recentCampaigns: userCampaigns.slice(0, 8),

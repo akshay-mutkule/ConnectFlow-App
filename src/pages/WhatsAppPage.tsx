@@ -133,7 +133,29 @@ export const WhatsAppPage: React.FC = () => {
         }
 
         const cid = searchParams.get('contactId');
-        if (cid) {
+        const cids = searchParams.get('contactIds');
+        if (cids) {
+          const requestedIds = cids
+            .split(',')
+            .map((v) => Number(v.trim()))
+            .filter(Boolean);
+          const eligibleIdSet = new Set(
+            cRes.contacts
+              .filter((c) => c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone))
+              .map((c) => c.id)
+          );
+          const eligibleMatches = requestedIds.filter((id) => eligibleIdSet.has(id));
+          if (eligibleMatches.length > 0) {
+            setSelectedContactIds(eligibleMatches);
+          }
+          if (requestedIds.length > eligibleMatches.length) {
+            showToast(
+              `Selected ${eligibleMatches.length} WhatsApp opted-in contact(s)`,
+              `${requestedIds.length - eligibleMatches.length} excluded due to missing WhatsApp opt-in or phone.`,
+              'info'
+            );
+          }
+        } else if (cid) {
           const numId = Number(cid);
           if (numId) setSelectedContactIds([numId]);
         }

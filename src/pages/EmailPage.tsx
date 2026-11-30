@@ -108,7 +108,35 @@ export const EmailPage: React.FC = () => {
         }
 
         const cid = searchParams.get('contactId');
-        if (cid) {
+        const cids = searchParams.get('contactIds');
+        if (cids) {
+          const requestedIds = cids
+            .split(',')
+            .map((v) => Number(v.trim()))
+            .filter(Boolean);
+          const eligibleIdSet = new Set(
+            cRes.contacts
+              .filter(
+                (c) =>
+                  c.emailOptIn &&
+                  !c.suppressedEmail &&
+                  !c.emailUnsubscribedAt &&
+                  Boolean(c.email)
+              )
+              .map((c) => c.id)
+          );
+          const eligibleMatches = requestedIds.filter((id) => eligibleIdSet.has(id));
+          if (eligibleMatches.length > 0) {
+            setSelectedContactIds(eligibleMatches);
+          }
+          if (requestedIds.length > eligibleMatches.length) {
+            showToast(
+              `Selected ${eligibleMatches.length} Email opted-in contact(s)`,
+              `${requestedIds.length - eligibleMatches.length} excluded due to missing Email opt-in or suppression.`,
+              'info'
+            );
+          }
+        } else if (cid) {
           const numId = Number(cid);
           if (numId) setSelectedContactIds([numId]);
         }

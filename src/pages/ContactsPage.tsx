@@ -33,6 +33,7 @@ export const ContactsPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [selectedGroupId, setSelectedGroupId] = useState<number | 'all'>('all');
   const [selectedTag, setSelectedTag] = useState<string>('all');
+  const [activityFilter, setActivityFilter] = useState<'all' | 'never' | '7d' | 'recent'>('all');
   const [consentFilter, setConsentFilter] = useState<'all' | 'whatsapp' | 'email' | 'suppressed'>('all');
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [inspectedContact, setInspectedContact] = useState<Contact | null>(null);
@@ -126,6 +127,8 @@ export const ContactsPage: React.FC = () => {
 
   const filteredContacts = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
     return contacts.filter((c) => {
       if (q) {
         const matchName = c.name.toLowerCase().includes(q);
@@ -138,6 +141,15 @@ export const ContactsPage: React.FC = () => {
       }
       if (selectedTag !== 'all' && !c.tags.includes(selectedTag)) {
         return false;
+      }
+      if (activityFilter === 'never') {
+        if ((c.messagesSent ?? 0) > 0 || c.lastContactedAt) return false;
+      } else if (activityFilter === '7d' && c.lastContactedAt) {
+        if (now - new Date(c.lastContactedAt).getTime() < sevenDaysMs) return false;
+      } else if (activityFilter === 'recent') {
+        if (!c.lastContactedAt || now - new Date(c.lastContactedAt).getTime() >= sevenDaysMs) {
+          return false;
+        }
       }
       if (consentFilter === 'whatsapp' && (!c.whatsappOptIn || Boolean(c.whatsappOptOutAt))) {
         return false;
@@ -155,7 +167,7 @@ export const ContactsPage: React.FC = () => {
       }
       return true;
     });
-  }, [contacts, search, selectedGroupId, selectedTag, consentFilter]);
+  }, [contacts, search, selectedGroupId, selectedTag, activityFilter, consentFilter]);
 
   const importDuplicateCount = useMemo(() => {
     if (!importRows.length) return 0;
@@ -500,6 +512,8 @@ export const ContactsPage: React.FC = () => {
       'whatsapp_opt_in',
       'email_opt_in',
       'suppressed_email',
+      'messages_sent',
+      'last_contacted_at',
     ].join(',');
     const rows = targetList.map((c) => {
       const grpNames = c.groupIds
@@ -515,6 +529,8 @@ export const ContactsPage: React.FC = () => {
         c.whatsappOptIn && !c.whatsappOptOutAt ? 'yes' : 'no',
         c.emailOptIn && !c.suppressedEmail ? 'yes' : 'no',
         c.suppressedEmail ? 'yes' : 'no',
+        String(c.messagesSent ?? 0),
+        esc(c.lastContactedAt || ''),
       ].join(',');
     });
 
@@ -642,6 +658,7 @@ export const ContactsPage: React.FC = () => {
               <select
                 value={selectedTag}
                 onChange={(e) => setSelectedTag(e.target.value)}
+                aria-label="Filter by tag"
                 className="px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-md bg-white text-slate-700"
               >
                 <option value="all">All Tags</option>
@@ -650,6 +667,20 @@ export const ContactsPage: React.FC = () => {
                     {t}
                   </option>
                 ))}
+              </select>
+
+              <select
+                value={activityFilter}
+                onChange={(e) =>
+                  setActivityFilter(e.target.value as 'all' | 'never' | '7d' | 'recent')
+                }
+                aria-label="Filter by outreach activity"
+                className="px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-md bg-white text-slate-700"
+              >
+                <option value="all">All Activity</option>
+                <option value="never">Never Contacted</option>
+                <option value="7d">Not Messaged in 7d</option>
+                <option value="recent">Messaged in Last 7d</option>
               </select>
 
               <div className="flex items-center gap-0.5 p-0.5 bg-[#F8FAFC] border border-slate-200 rounded-md">
@@ -786,6 +817,22 @@ export const ContactsPage: React.FC = () => {
                   <option value="email_opt_out">Disable Email Opt-In</option>
                   <option value="unsuppress_email">Clear Email Suppression</option>
                 </select>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/whatsapp?contactIds=${selectedIds.join(',')}`)}
+                  className="px-2.5 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>WhatsApp</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/email?contactIds=${selectedIds.join(',')}`)}
+                  className="px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>Email</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => runBulkAction('delete')}

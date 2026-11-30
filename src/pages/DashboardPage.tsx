@@ -486,6 +486,34 @@ export const DashboardPage: React.FC = () => {
             </Link>
           </div>
 
+          {data.quota && (
+            <div className="px-5 py-3.5 space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-500">Daily Send Quota</span>
+                <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                  {data.quota.todaySent.toLocaleString()} / {data.quota.dailyLimit.toLocaleString()}
+                </span>
+              </div>
+              <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className={`h-full transition-all ${
+                    data.quota.todaySent >= data.quota.dailyLimit
+                      ? 'bg-red-500'
+                      : data.quota.todaySent >= data.quota.dailyLimit * 0.8
+                        ? 'bg-amber-500'
+                        : 'bg-blue-600'
+                  }`}
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round((data.quota.todaySent / Math.max(1, data.quota.dailyLimit)) * 100)
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
           {data.channelBreakdown &&
             (data.channelBreakdown.scheduledCount > 0 ||
               data.channelBreakdown.suppressedCount > 0) && (
@@ -535,7 +563,7 @@ export const DashboardPage: React.FC = () => {
                     return (
                       <tr
                         key={c.id}
-                        onClick={() => navigate('/campaigns')}
+                        onClick={() => navigate(`/campaigns?campaignId=${c.id}`)}
                         className="hover:bg-[#F8FAFC] transition-colors cursor-pointer"
                       >
                         <td className="py-3 px-5">

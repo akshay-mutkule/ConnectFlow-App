@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Copy,
   Eye,
@@ -19,6 +19,8 @@ import {
   CalendarClock,
   Trash2,
   CornerUpRight,
+  GitCompare,
+  Trophy,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { Campaign, CampaignRecipient } from '../types';
@@ -30,6 +32,7 @@ type FilterTab = 'all' | 'whatsapp' | 'email' | 'completed' | 'failed' | 'schedu
 export const CampaignsPage: React.FC = () => {
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<FilterTab>('all');
@@ -52,12 +55,25 @@ export const CampaignsPage: React.FC = () => {
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmDeleteCampaign, setConfirmDeleteCampaign] = useState<Campaign | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [abComparePair, setAbComparePair] = useState<{
+    baseName: string;
+    variantA: Campaign;
+    variantB: Campaign;
+  } | null>(null);
 
   const loadCampaigns = async () => {
     setLoading(true);
     try {
       const res = await apiRequest<{ campaigns: Campaign[] }>('/api/campaigns');
       setCampaigns(res.campaigns);
+      const cid = searchParams.get('campaignId');
+      if (cid) {
+        const match = res.campaigns.find((c) => String(c.id) === cid);
+        if (match) {
+          void openDetails(match);
+          setSearchParams({}, { replace: true });
+        }
+      }
     } catch (err: any) {
       showToast('Failed to load campaigns', err.message, 'error');
     } finally {
@@ -68,6 +84,30 @@ export const CampaignsPage: React.FC = () => {
   useEffect(() => {
     loadCampaigns();
   }, []);
+
+  const abPairMap = useMemo(() => {
+    const groups = new Map<string, { baseName: string; variantA?: Campaign; variantB?: Campaign }>();
+    for (const c of campaigns) {
+      const m = c.name.match(/^(.*) · Variant ([AB])$/);
+      if (!m) continue;
+      const baseName = m[1];
+      const variant = m[2];
+      const key = `${baseName}::${c.channel}`;
+      const entry = groups.get(key) || { baseName };
+      if (variant === 'A' && !entry.variantA) entry.variantA = c;
+      if (variant === 'B' && !entry.variantB) entry.variantB = c;
+      groups.set(key, entry);
+    }
+    const byId = new Map<number, { baseName: string; variantA: Campaign; variantB: Campaign }>();
+    for (const g of groups.values()) {
+      if (g.variantA && g.variantB) {
+        const pair = { baseName: g.baseName, variantA: g.variantA, variantB: g.variantB };
+        byId.set(g.variantA.id, pair);
+        byId.set(g.variantB.id, pair);
+      }
+    }
+    return byId;
+  }, [campaigns]);
 
   const summary = useMemo(() => {
     const total = campaigns.length;
@@ -482,6 +522,16 @@ export const CampaignsPage: React.FC = () => {
                       </td>
                       <td className="py-3.5 px-6 text-right">
                         <div className="inline-flex items-center gap-1">
+                          {abPairMap.has(c.id) && (
+                            <button
+                              type="button"
+                              onClick={() => setAbComparePair(abPairMap.get(c.id)!)}
+                              className="p-1.5 text-slate-500 hover:text-blue-600 rounded-md transition-colors"
+                              title="Compare Variant A vs B"
+                            >
+                              <GitCompare className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => openDetails(c)}
@@ -595,6 +645,20 @@ export const CampaignsPage: React.FC = () => {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {abPairMap.has(detailCampaign.id) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pair = abPairMap.get(detailCampaign.id)!;
+                      setDetailOpen(false);
+                      setAbComparePair(pair);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-[#F8FAFC] border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors whitespace-nowrap"
+                  >
+                    <GitCompare className="w-3.5 h-3.5" />
+                    <span>Compare A/B</span>
+                  </button>
+                )}
                 {detailCampaign.deliveredCount > 0 && (
                   <button
                     type="button"
@@ -1037,6 +1101,190 @@ export const CampaignsPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* A/B Split Winner Comparison Modal */}
+      {abComparePair && (() => {
+        const { baseName, variantA, variantB } = abComparePair;
+        const rateOf = (c: Campaign) =>
+          c.totalRecipients > 0
+            ? Math.round((c.deliveredCount / c.totalRecipients) * 1000) / 10
+            : 0;
+        const readRateOf = (c: Campaign) =>
+          c.totalRecipients > 0
+            ? Math.round((c.readCount / c.totalRecipients) * 1000) / 10
+            : 0;
+        const issueRateOf = (c: Campaign) =>
+          c.totalRecipients > 0
+            ? Math.round(((c.failedCount + c.bouncedCount) / c.totalRecipients) * 1000) / 10
+            : 0;
+
+        const scoreA = rateOf(variantA) * 100 + readRateOf(variantA) - issueRateOf(variantA);
+        const scoreB = rateOf(variantB) * 100 + readRateOf(variantB) - issueRateOf(variantB);
+        const winnerKey: 'A' | 'B' | 'tie' =
+          scoreA > scoreB ? 'A' : scoreB > scoreA ? 'B' : 'tie';
+        const winnerCampaign = winnerKey === 'B' ? variantB : variantA;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+            <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-xl overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-base font-semibold text-slate-900">
+                    {baseName} — A/B Split Comparison
+                  </h3>
+                  <p className="text-xs text-slate-500 font-mono mt-0.5 tabular-nums">
+                    {variantA.channel.toUpperCase()} · {variantA.totalRecipients + variantB.totalRecipients} total recipients ·{' '}
+                    {winnerKey === 'tie'
+                      ? 'Currently tied'
+                      : `Variant ${winnerKey} leads`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAbComparePair(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-6 overflow-y-auto space-y-5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {(
+                    [
+                      ['A', variantA],
+                      ['B', variantB],
+                    ] as const
+                  ).map(([label, item]) => {
+                    const isWinner = winnerKey === label;
+                    const delivPct = rateOf(item);
+                    const readPct = readRateOf(item);
+                    const issuePct = issueRateOf(item);
+                    return (
+                      <div
+                        key={item.id}
+                        className={`p-4 rounded-xl border space-y-3 ${
+                          isWinner
+                            ? 'bg-[#F8FAFC] border-slate-300'
+                            : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-display text-sm font-semibold text-slate-900">
+                            Variant {label}
+                          </span>
+                          {isWinner && (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                              <Trophy className="w-3.5 h-3.5" />
+                              <span>Leading</span>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 py-2 border-y border-slate-200/80 text-xs">
+                          <div>
+                            <p className="text-slate-500">Delivered</p>
+                            <p className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
+                              {delivPct}%
+                            </p>
+                            <p className="font-mono text-[11px] text-slate-400 tabular-nums">
+                              {item.deliveredCount}/{item.totalRecipients}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-slate-500">
+                              {item.channel === 'whatsapp' ? 'Read' : 'Bounced'}
+                            </p>
+                            <p className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
+                              {item.channel === 'whatsapp'
+                                ? `${readPct}%`
+                                : item.bouncedCount}
+                            </p>
+                            <p className="font-mono text-[11px] text-slate-400 tabular-nums">
+                              {item.channel === 'whatsapp'
+                                ? `${item.readCount} read`
+                                : 'bounced'}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-slate-500">Issues</p>
+                            <p
+                              className={`font-mono font-semibold tabular-nums mt-0.5 ${
+                                item.failedCount + item.bouncedCount > 0
+                                  ? 'text-red-600'
+                                  : 'text-slate-900'
+                              }`}
+                            >
+                              {issuePct}%
+                            </p>
+                            <p className="font-mono text-[11px] text-slate-400 tabular-nums">
+                              {item.failedCount + item.bouncedCount} total
+                            </p>
+                          </div>
+                        </div>
+
+                        {item.subject && (
+                          <p className="text-xs text-slate-800">
+                            <span className="text-slate-400">Subject: </span>
+                            <span className="font-medium">{item.subject}</span>
+                          </p>
+                        )}
+
+                        <div className="p-2.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-600 max-h-28 overflow-y-auto">
+                          {item.channel === 'email' ? (
+                            <div
+                              className="leading-relaxed"
+                              dangerouslySetInnerHTML={{
+                                __html: sanitizeEmailHtml(item.body),
+                              }}
+                            />
+                          ) : (
+                            <p className="whitespace-pre-wrap leading-relaxed">{item.body}</p>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
+                  <p className="text-xs text-slate-500">
+                    {winnerKey === 'tie'
+                      ? 'Both variants performed identically so far.'
+                      : `Variant ${winnerKey} has the strongest overall delivery performance.`}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAbComparePair(null)}
+                      className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+                    >
+                      Close
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAbComparePair(null);
+                        navigate(
+                          `/${winnerCampaign.channel}?fromCampaign=${winnerCampaign.id}`
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+                    >
+                      <CornerUpRight className="w-3.5 h-3.5" />
+                      <span>
+                        {winnerKey === 'tie'
+                          ? 'Reuse Variant A'
+                          : `Relaunch Variant ${winnerKey}`}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

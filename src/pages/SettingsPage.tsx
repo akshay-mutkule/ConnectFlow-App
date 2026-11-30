@@ -351,6 +351,23 @@ export const SettingsPage: React.FC = () => {
               </button>
             </div>
 
+            <details className="text-xs text-slate-600">
+              <summary className="cursor-pointer font-medium text-slate-700 hover:text-slate-900 select-none">
+                Webhook payload format
+              </summary>
+              <pre className="mt-2 p-2.5 bg-[#F8FAFC] border border-slate-200 rounded-lg font-mono text-[10px] text-slate-600 overflow-x-auto">
+{`{
+  "entry": [{
+    "changes": [{
+      "value": {
+        "statuses": [{ "id": "wamid...", "status": "delivered" }]
+      }
+    }]
+  }]
+}`}
+              </pre>
+            </details>
+
             {testResults.whatsapp && (
               <p
                 className={`text-xs px-3 py-2 rounded-lg border ${
@@ -437,6 +454,18 @@ export const SettingsPage: React.FC = () => {
                 )}
               </button>
             </div>
+
+            <details className="text-xs text-slate-600">
+              <summary className="cursor-pointer font-medium text-slate-700 hover:text-slate-900 select-none">
+                Webhook payload format
+              </summary>
+              <pre className="mt-2 p-2.5 bg-[#F8FAFC] border border-slate-200 rounded-lg font-mono text-[10px] text-slate-600 overflow-x-auto">
+{`{
+  "type": "email.bounced",
+  "data": { "email_id": "<provider_msg_id>" }
+}`}
+              </pre>
+            </details>
 
             {testResults.email && (
               <p
