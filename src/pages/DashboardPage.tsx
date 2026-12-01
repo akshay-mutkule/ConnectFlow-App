@@ -22,6 +22,7 @@ export const DashboardPage: React.FC = () => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [chartChannel, setChartChannel] = useState<'all' | 'whatsapp' | 'email'>('all');
   const [chartMode, setChartMode] = useState<'campaigns' | 'daily'>('campaigns');
+  const [dailyMetric, setDailyMetric] = useState<'channel' | 'outcome'>('channel');
   const [range, setRange] = useState<'7d' | '30d' | 'all'>('all');
 
   useEffect(() => {
@@ -97,6 +98,15 @@ export const DashboardPage: React.FC = () => {
   const maxDailyTotal = Math.max(1, ...dailyPoints.map((d) => d.total));
   const activeMaxTotal = chartMode === 'campaigns' ? maxCampaignTotal : maxDailyTotal;
   const midTick = Math.round(activeMaxTotal / 2);
+
+  const waDeliveryRate =
+    data.stats.whatsappSent > 0 && data.channelBreakdown
+      ? Math.min(100, Math.round((data.channelBreakdown.whatsappDelivered / data.stats.whatsappSent) * 100))
+      : null;
+  const emailDeliveryRate =
+    data.stats.emailsSent > 0 && data.channelBreakdown
+      ? Math.min(100, Math.round((data.channelBreakdown.emailDelivered / data.stats.emailsSent) * 100))
+      : null;
 
   return (
     <div className="space-y-6">
@@ -249,19 +259,44 @@ export const DashboardPage: React.FC = () => {
                 </button>
               </div>
 
-              <select
-                value={chartChannel}
-                onChange={(e) => {
-                  setChartChannel(e.target.value as 'all' | 'whatsapp' | 'email');
-                  setHoveredIdx(null);
-                }}
-                aria-label="Filter chart channel"
-                className="px-2.5 py-1 text-[11px] font-medium bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
-              >
-                <option value="all">All Channels</option>
-                <option value="whatsapp">WhatsApp</option>
-                <option value="email">Email</option>
-              </select>
+              {chartMode === 'daily' && (
+                <div className="inline-flex p-0.5 bg-[#F8FAFC] border border-slate-200 rounded-lg text-[11px] font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setDailyMetric('channel')}
+                    className={`px-2 py-1 rounded-md transition-colors whitespace-nowrap ${
+                      dailyMetric === 'channel' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    By Channel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDailyMetric('outcome')}
+                    className={`px-2 py-1 rounded-md transition-colors whitespace-nowrap ${
+                      dailyMetric === 'outcome' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    Outcomes
+                  </button>
+                </div>
+              )}
+
+              {(chartMode === 'campaigns' || dailyMetric === 'channel') && (
+                <select
+                  value={chartChannel}
+                  onChange={(e) => {
+                    setChartChannel(e.target.value as 'all' | 'whatsapp' | 'email');
+                    setHoveredIdx(null);
+                  }}
+                  aria-label="Filter chart channel"
+                  className="px-2.5 py-1 text-[11px] font-medium bg-[#F8FAFC] border border-slate-200 rounded-lg text-slate-700"
+                >
+                  <option value="all">All Channels</option>
+                  <option value="whatsapp">WhatsApp</option>
+                  <option value="email">Email</option>
+                </select>
+              )}
             </div>
           </div>
 
@@ -297,7 +332,7 @@ export const DashboardPage: React.FC = () => {
                           key={c.id}
                           onMouseEnter={() => setHoveredIdx(idx)}
                           onMouseLeave={() => setHoveredIdx(null)}
-                          onClick={() => navigate('/campaigns')}
+                          onClick={() => navigate(`/campaigns?campaignId=${c.id}`)}
                           className={`flex-1 flex flex-col items-center justify-end h-full cursor-pointer relative transition-opacity ${
                             dimmed ? 'opacity-45' : 'opacity-100'
                           }`}
@@ -359,11 +394,16 @@ export const DashboardPage: React.FC = () => {
                   {dailyPoints.map((pt, idx) => {
                     const waPart = chartChannel === 'email' ? 0 : pt.whatsappSent;
                     const emailPart = chartChannel === 'whatsapp' ? 0 : pt.emailSent;
-                    const denom = Math.max(1, waPart + emailPart);
+                    const denomChannel = Math.max(1, waPart + emailPart);
+                    const outcomeDenom = Math.max(1, pt.delivered + pt.failed);
+                    const activeTotal =
+                      dailyMetric === 'outcome' ? pt.delivered + pt.failed : pt.total;
                     const barHeightPct =
-                      pt.total > 0 ? Math.max(8, Math.round((pt.total / activeMaxTotal) * 100)) : 3;
-                    const waShare = Math.round((waPart / denom) * 100);
+                      activeTotal > 0 ? Math.max(8, Math.round((activeTotal / activeMaxTotal) * 100)) : 3;
+                    const waShare = Math.round((waPart / denomChannel) * 100);
                     const emailShare = 100 - waShare;
+                    const failShare = Math.round((pt.failed / outcomeDenom) * 100);
+                    const delivShare = 100 - failShare;
                     const isHovered = hoveredIdx === idx;
                     const dimmed = hoveredIdx !== null && !isHovered;
 
@@ -372,7 +412,8 @@ export const DashboardPage: React.FC = () => {
                         key={pt.date}
                         onMouseEnter={() => setHoveredIdx(idx)}
                         onMouseLeave={() => setHoveredIdx(null)}
-                        className={`flex-1 flex flex-col items-center justify-end h-full relative transition-opacity ${
+                        onClick={() => navigate('/campaigns')}
+                        className={`flex-1 flex flex-col items-center justify-end h-full cursor-pointer relative transition-opacity ${
                           dimmed ? 'opacity-45' : 'opacity-100'
                         }`}
                       >
@@ -380,26 +421,38 @@ export const DashboardPage: React.FC = () => {
                           <div className="absolute -top-2 -translate-y-full z-10 bg-slate-900 text-white text-[11px] rounded-lg px-2.5 py-1.5 whitespace-nowrap shadow-md pointer-events-none">
                             <p className="font-semibold">{pt.label}</p>
                             <p className="font-mono text-slate-300 tabular-nums">
-                              {waPart} WA · {emailPart} Email
+                              {dailyMetric === 'outcome'
+                                ? `${pt.delivered} delivered · ${pt.failed} issues`
+                                : `${waPart} WA · ${emailPart} Email`}
                             </p>
                           </div>
                         )}
                         <div
                           style={{ height: `${barHeightPct}%` }}
                           className={`w-full max-w-[28px] rounded-t-md overflow-hidden flex flex-col justify-end ${
-                            pt.total === 0 ? 'bg-slate-200/70' : 'bg-slate-100'
+                            activeTotal === 0 ? 'bg-slate-200/70' : 'bg-slate-100'
                           }`}
                         >
-                          {pt.total > 0 && (
-                            <>
-                              {emailPart > 0 && (
-                                <div style={{ height: `${emailShare}%` }} className="w-full bg-blue-600" />
-                              )}
-                              {waPart > 0 && (
-                                <div style={{ height: `${waShare}%` }} className="w-full bg-emerald-600" />
-                              )}
-                            </>
-                          )}
+                          {activeTotal > 0 &&
+                            (dailyMetric === 'outcome' ? (
+                              <>
+                                {pt.failed > 0 && (
+                                  <div style={{ height: `${failShare}%` }} className="w-full bg-red-500" />
+                                )}
+                                {pt.delivered > 0 && (
+                                  <div style={{ height: `${delivShare}%` }} className="w-full bg-emerald-600" />
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                {emailPart > 0 && (
+                                  <div style={{ height: `${emailShare}%` }} className="w-full bg-blue-600" />
+                                )}
+                                {waPart > 0 && (
+                                  <div style={{ height: `${waShare}%` }} className="w-full bg-emerald-600" />
+                                )}
+                              </>
+                            ))}
                         </div>
                       </div>
                     );
@@ -450,6 +503,7 @@ export const DashboardPage: React.FC = () => {
                 ? Math.round((data.stats.whatsappOptedIn / data.stats.totalContacts) * 100)
                 : 0}
               %)
+              {waDeliveryRate !== null ? ` · ${waDeliveryRate}% deliv` : ''}
             </p>
             <Link
               to="/whatsapp"
@@ -476,6 +530,7 @@ export const DashboardPage: React.FC = () => {
                 ? Math.round((data.stats.emailOptedIn / data.stats.totalContacts) * 100)
                 : 0}
               %)
+              {emailDeliveryRate !== null ? ` · ${emailDeliveryRate}% deliv` : ''}
             </p>
             <Link
               to="/email"

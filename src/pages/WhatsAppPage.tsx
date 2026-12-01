@@ -23,7 +23,7 @@ import { Campaign, CampaignRecipient, Contact, ContactGroup, Template } from '..
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ToastContext';
 import { ConnectWhatsAppModal } from '../components/ConnectWhatsAppModal';
-import { countMissingVariableContacts, personalizeText } from '../lib/personalize';
+import { analyzePersonalization, personalizeText } from '../lib/personalize';
 
 function renderWhatsAppLine(line: string, lineKey: number): React.ReactNode[] {
   const tokenRegex = /(\*[^*\n]+\*|_[^_\n]+_|~[^~\n]+~|`[^`\n]+`)/g;
@@ -74,7 +74,7 @@ function renderWhatsAppFormatted(text: string): React.ReactNode {
 export const WhatsAppPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { integrations, profile } = useAuth();
+  const { integrations, profile, quota, refreshProfile } = useAuth();
   const { showToast } = useToast();
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -322,16 +322,23 @@ export const WhatsAppPage: React.FC = () => {
     }
   };
 
-  const dailyLimit = profile?.dailySendLimit || 500;
-  const overQuota = recipientSet.length > dailyLimit;
-  const missingVarContacts = useMemo(
+  const dailyLimit = quota?.dailyLimit || profile?.dailySendLimit || 500;
+  const todaySent = quota?.todaySent ?? 0;
+  const remainingQuota = Math.max(0, dailyLimit - todaySent);
+  const overQuota = scheduleEnabled
+    ? recipientSet.length > dailyLimit
+    : recipientSet.length > remainingQuota;
+  const personalizationAudit = useMemo(
     () =>
-      countMissingVariableContacts(
+      analyzePersonalization(
         abMode ? `${body}\n${variantBBody}` : body,
         recipientSet
       ),
     [abMode, body, variantBBody, recipientSet]
   );
+  const isLive = integrations?.whatsappConnected && integrations.whatsappMode === 'live';
+  const liveTemplateWarning =
+    Boolean(isLive) && selectedTemplate?.templateCategory !== 'whatsapp_approved';
 
   const handleSaveAsDraft = async () => {
     if (!activeBody.trim()) return;
@@ -455,6 +462,7 @@ export const WhatsAppPage: React.FC = () => {
           `${res.variantA.totalRecipients} in Variant A · ${res.variantB.totalRecipients} in Variant B`,
           'success'
         );
+        void refreshProfile();
         navigate('/campaigns');
         return;
       }
@@ -481,6 +489,7 @@ export const WhatsAppPage: React.FC = () => {
         `${res.campaign.totalRecipients} recipient(s) processed`,
         'success'
       );
+      void refreshProfile();
       navigate('/campaigns');
     } catch (err: any) {
       showToast('Campaign error', err.message, 'error');
@@ -488,8 +497,6 @@ export const WhatsAppPage: React.FC = () => {
       setSending(false);
     }
   };
-
-  const isLive = integrations?.whatsappConnected && integrations.whatsappMode === 'live';
 
   return (
     <div className="space-y-6">
@@ -925,18 +932,46 @@ export const WhatsAppPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Pre-Flight Guardrail (shown only when quota exceeded or variables missing) */}
-            {(overQuota || missingVarContacts > 0) && (
-              <div className="p-3 rounded-lg bg-[#F8FAFC] border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                {overQuota && (
-                  <span className="text-red-600 font-medium tabular-nums">
-                    Exceeds daily limit ({recipientSet.length} / {dailyLimit} recipients)
+            {/* Pre-Flight Guardrail */}
+            {(overQuota ||
+              personalizationAudit.missingCount > 0 ||
+              personalizationAudit.unknownTokens.length > 0 ||
+              liveTemplateWarning ||
+              recipientSet.length > 0) && (
+              <div className="p-3 rounded-lg bg-[#F8FAFC] border border-slate-200 space-y-1.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className={`font-medium tabular-nums ${
+                      overQuota ? 'text-red-600' : 'text-slate-600'
+                    }`}
+                  >
+                    {overQuota
+                      ? scheduleEnabled
+                        ? `Exceeds per-campaign limit (${recipientSet.length} / ${dailyLimit})`
+                        : `Exceeds remaining daily quota (${recipientSet.length} selected · ${remainingQuota} of ${dailyLimit} remaining today)`
+                      : scheduleEnabled
+                        ? `Scheduled send · ${recipientSet.length} recipient(s) queued`
+                        : `Daily quota remaining: ${Math.max(0, remainingQuota - recipientSet.length).toLocaleString()} after send (${todaySent} sent today)`}
                   </span>
+                  {personalizationAudit.missingCount > 0 && (
+                    <span className="text-amber-700 font-medium tabular-nums">
+                      {personalizationAudit.missingCount} missing field(s) — fallback used
+                    </span>
+                  )}
+                </div>
+                {personalizationAudit.unknownTokens.length > 0 && (
+                  <p className="text-amber-700 font-medium">
+                    Unsupported variable(s):{' '}
+                    <span className="font-mono">
+                      {personalizationAudit.unknownTokens.join(', ')}
+                    </span>{' '}
+                    (supported: {'{{name}}'}, {'{{first_name}}'}, {'{{phone}}'}, {'{{email}}'})
+                  </p>
                 )}
-                {missingVarContacts > 0 && (
-                  <span className="text-amber-700 font-medium">
-                    {missingVarContacts} recipient(s) missing a variable field (fallback used)
-                  </span>
+                {liveTemplateWarning && (
+                  <p className="text-slate-600">
+                    Live mode without a Meta-approved template sends freeform text (24h customer reply window required).
+                  </p>
                 )}
               </div>
             )}

@@ -55,35 +55,47 @@ export const CampaignsPage: React.FC = () => {
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmDeleteCampaign, setConfirmDeleteCampaign] = useState<Campaign | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [simulatingId, setSimulatingId] = useState<number | null>(null);
   const [abComparePair, setAbComparePair] = useState<{
     baseName: string;
     variantA: Campaign;
     variantB: Campaign;
   } | null>(null);
 
-  const loadCampaigns = async () => {
-    setLoading(true);
+  const loadCampaigns = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await apiRequest<{ campaigns: Campaign[] }>('/api/campaigns');
       setCampaigns(res.campaigns);
-      const cid = searchParams.get('campaignId');
-      if (cid) {
-        const match = res.campaigns.find((c) => String(c.id) === cid);
-        if (match) {
-          void openDetails(match);
-          setSearchParams({}, { replace: true });
-        }
-      }
     } catch (err: any) {
-      showToast('Failed to load campaigns', err.message, 'error');
+      if (!silent) showToast('Failed to load campaigns', err.message, 'error');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadCampaigns();
   }, []);
+
+  useEffect(() => {
+    const cid = searchParams.get('campaignId');
+    if (!cid || campaigns.length === 0) return;
+    const match = campaigns.find((c) => String(c.id) === cid);
+    if (match) {
+      void openDetails(match);
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, campaigns]);
+
+  useEffect(() => {
+    const hasActive = campaigns.some((c) => c.status === 'sending');
+    if (!hasActive) return;
+    const timer = setInterval(() => {
+      void loadCampaigns(true);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [campaigns]);
 
   const abPairMap = useMemo(() => {
     const groups = new Map<string, { baseName: string; variantA?: Campaign; variantB?: Campaign }>();
@@ -116,7 +128,36 @@ export const CampaignsPage: React.FC = () => {
     const sumSent = campaigns.reduce((acc, c) => acc + c.sentCount, 0);
     const sumDelivered = campaigns.reduce((acc, c) => acc + c.deliveredCount, 0);
     const rate = sumSent > 0 ? Math.round((sumDelivered / sumSent) * 100) : 0;
-    return { total, scheduled, completed, rate };
+
+    const wa = campaigns.filter((c) => c.channel === 'whatsapp');
+    const em = campaigns.filter((c) => c.channel === 'email');
+    const waRecipients = wa.reduce((a, c) => a + c.totalRecipients, 0);
+    const waDeliv = wa.reduce((a, c) => a + c.deliveredCount, 0);
+    const waRead = wa.reduce((a, c) => a + c.readCount, 0);
+    const waIssues = wa.reduce((a, c) => a + c.failedCount + c.bouncedCount, 0);
+    const emRecipients = em.reduce((a, c) => a + c.totalRecipients, 0);
+    const emDeliv = em.reduce((a, c) => a + c.deliveredCount, 0);
+    const emBounced = em.reduce((a, c) => a + c.bouncedCount, 0);
+    const emIssues = em.reduce((a, c) => a + c.failedCount + c.bouncedCount, 0);
+
+    return {
+      total,
+      scheduled,
+      completed,
+      rate,
+      channelStats: {
+        waCount: wa.length,
+        waRecipients,
+        waRate: waRecipients > 0 ? Math.round((waDeliv / waRecipients) * 100) : 0,
+        waReadRate: waRecipients > 0 ? Math.round((waRead / waRecipients) * 100) : 0,
+        waIssues,
+        emCount: em.length,
+        emRecipients,
+        emRate: emRecipients > 0 ? Math.round((emDeliv / emRecipients) * 100) : 0,
+        emBounced,
+        emIssues,
+      },
+    };
   }, [campaigns]);
 
   const filtered = useMemo(() => {
@@ -296,6 +337,81 @@ export const CampaignsPage: React.FC = () => {
     showToast('Delivery report exported', `${detailRecipients.length} row(s) downloaded.`, 'success');
   };
 
+  const handleExportCampaignsCsv = () => {
+    if (!filtered.length) return;
+    const esc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const header = [
+      'id',
+      'name',
+      'channel',
+      'mode',
+      'status',
+      'total_recipients',
+      'sent',
+      'delivered',
+      'read',
+      'bounced',
+      'failed',
+      'created_at',
+    ].join(',');
+    const rows = filtered.map((c) =>
+      [
+        String(c.id),
+        esc(c.name),
+        c.channel,
+        c.executionMode,
+        c.status,
+        String(c.totalRecipients),
+        String(c.sentCount),
+        String(c.deliveredCount),
+        String(c.readCount),
+        String(c.bouncedCount),
+        String(c.failedCount),
+        esc(c.createdAt),
+      ].join(',')
+    );
+    const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `connectflow_campaigns_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Campaigns exported', `${filtered.length} campaign(s) saved to CSV.`, 'success');
+  };
+
+  const handleSimulateWebhook = async (
+    recipient: CampaignRecipient,
+    event: 'delivered' | 'read' | 'failed' | 'bounced' | 'whatsapp_stop'
+  ) => {
+    setSimulatingId(recipient.id);
+    try {
+      const res = await apiRequest<{ campaign: Campaign; recipient: CampaignRecipient }>(
+        '/api/webhooks/simulate',
+        {
+          method: 'POST',
+          body: JSON.stringify({ recipientId: recipient.id, event }),
+        }
+      );
+      setDetailCampaign(res.campaign);
+      setDetailRecipients((prev) =>
+        prev.map((r) => (r.id === res.recipient.id ? res.recipient : r))
+      );
+      setCampaigns((prev) =>
+        prev.map((c) => (c.id === res.campaign.id ? res.campaign : c))
+      );
+      showToast(
+        'Webhook event applied',
+        `${recipient.contactName}: ${event.replace('_', ' ')}`,
+        event === 'failed' || event === 'bounced' ? 'info' : 'success'
+      );
+    } catch (err: any) {
+      showToast('Webhook simulation failed', err.message, 'error');
+    } finally {
+      setSimulatingId(null);
+    }
+  };
+
   const filteredDetailRecipients = useMemo(() => {
     const q = recipientSearch.trim().toLowerCase();
     return detailRecipients.filter((r) => {
@@ -331,6 +447,16 @@ export const CampaignsPage: React.FC = () => {
         </p>
 
         <div className="flex flex-wrap items-center gap-2">
+          {filtered.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExportCampaignsCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+          )}
           <Link
             to="/whatsapp"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 rounded-md hover:bg-emerald-700 transition-colors whitespace-nowrap"
@@ -375,6 +501,45 @@ export const CampaignsPage: React.FC = () => {
           </p>
         </div>
       </div>
+
+      {/* Omnichannel Benchmark Strip */}
+      {(summary.channelStats.waCount > 0 || summary.channelStats.emCount > 0) && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="bg-white border border-slate-200 rounded-lg p-4 flex items-center justify-between gap-4">
+            <div>
+              <p className="text-xs font-semibold text-emerald-700">WhatsApp Performance</p>
+              <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                {summary.channelStats.waCount} campaigns · {summary.channelStats.waRecipients} recipients
+              </p>
+            </div>
+            <div className="text-right font-mono tabular-nums">
+              <p className="text-sm font-semibold text-slate-900">
+                {summary.channelStats.waRate}% deliv
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {summary.channelStats.waReadRate}% read · {summary.channelStats.waIssues} failed
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg p-4 flex items-center justify-between gap-4">
+            <div>
+              <p className="text-xs font-semibold text-blue-600">Email Performance</p>
+              <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                {summary.channelStats.emCount} campaigns · {summary.channelStats.emRecipients} recipients
+              </p>
+            </div>
+            <div className="text-right font-mono tabular-nums">
+              <p className="text-sm font-semibold text-slate-900">
+                {summary.channelStats.emRate}% deliv
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {summary.channelStats.emBounced} bounced · {summary.channelStats.emIssues} issues
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Filters & Live Search */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -961,6 +1126,58 @@ export const CampaignsPage: React.FC = () => {
                                           {r.renderedBody}
                                         </p>
                                       )}
+                                    </div>
+                                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                      <span className="text-[11px] text-slate-400">
+                                        Simulate webhook callback:
+                                      </span>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          disabled={simulatingId === r.id}
+                                          onClick={() => handleSimulateWebhook(r, 'delivered')}
+                                          className="px-2 py-1 text-[11px] font-medium text-emerald-700 bg-white border border-slate-200 rounded hover:bg-emerald-50 disabled:opacity-50"
+                                        >
+                                          Delivered
+                                        </button>
+                                        {detailCampaign.channel === 'whatsapp' ? (
+                                          <>
+                                            <button
+                                              type="button"
+                                              disabled={simulatingId === r.id}
+                                              onClick={() => handleSimulateWebhook(r, 'read')}
+                                              className="px-2 py-1 text-[11px] font-medium text-blue-700 bg-white border border-slate-200 rounded hover:bg-blue-50 disabled:opacity-50"
+                                            >
+                                              Read
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={simulatingId === r.id}
+                                              onClick={() => handleSimulateWebhook(r, 'whatsapp_stop')}
+                                              className="px-2 py-1 text-[11px] font-medium text-amber-700 bg-white border border-slate-200 rounded hover:bg-amber-50 disabled:opacity-50"
+                                            >
+                                              STOP Opt-Out
+                                            </button>
+                                          </>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            disabled={simulatingId === r.id}
+                                            onClick={() => handleSimulateWebhook(r, 'bounced')}
+                                            className="px-2 py-1 text-[11px] font-medium text-amber-700 bg-white border border-slate-200 rounded hover:bg-amber-50 disabled:opacity-50"
+                                          >
+                                            Bounce &amp; Suppress
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          disabled={simulatingId === r.id}
+                                          onClick={() => handleSimulateWebhook(r, 'failed')}
+                                          className="px-2 py-1 text-[11px] font-medium text-red-600 bg-white border border-slate-200 rounded hover:bg-red-50 disabled:opacity-50"
+                                        >
+                                          Failed
+                                        </button>
+                                      </div>
                                     </div>
                                   </div>
                                 </td>

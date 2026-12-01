@@ -2,12 +2,13 @@ import React, { createContext, useContext, useEffect, useState, useCallback } fr
 import { User } from 'firebase/auth';
 import { subscribeToAuth, signInWithGoogle, logoutUser } from '../lib/firebase';
 import { apiRequest } from '../lib/api';
-import { IntegrationState, UserProfile } from '../types';
+import { IntegrationState, QuotaSummary, UserProfile } from '../types';
 
 interface AuthContextValue {
   firebaseUser: User | null;
   profile: UserProfile | null;
   integrations: IntegrationState | null;
+  quota: QuotaSummary | null;
   loading: boolean;
   authError: string | null;
   signIn: () => Promise<void>;
@@ -21,6 +22,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [integrations, setIntegrations] = useState<IntegrationState | null>(null);
+  const [quota, setQuota] = useState<QuotaSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -29,9 +31,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const data = await apiRequest<{
         user: UserProfile;
         integrations: IntegrationState;
+        quota?: QuotaSummary;
       }>('/api/me');
       setProfile(data.user);
       setIntegrations(data.integrations);
+      setQuota(data.quota || null);
       setAuthError(null);
     } catch (err: any) {
       console.error('Failed to sync profile:', err);
@@ -47,6 +51,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } else {
         setProfile(null);
         setIntegrations(null);
+        setQuota(null);
       }
       setLoading(false);
     });
@@ -66,6 +71,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await logoutUser();
     setProfile(null);
     setIntegrations(null);
+    setQuota(null);
   };
 
   return (
@@ -74,6 +80,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         firebaseUser,
         profile,
         integrations,
+        quota,
         loading,
         authError,
         signIn,

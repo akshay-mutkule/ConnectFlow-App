@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import nodemailer from 'nodemailer';
-import { eq, desc, and, inArray } from 'drizzle-orm';
+import { eq, desc, and, inArray, gte } from 'drizzle-orm';
 import { db, pool } from './src/db/index.ts';
 import {
   users,
@@ -83,6 +83,16 @@ async function resolveDbUser(req: AuthRequest) {
   const email = req.user!.email || `${uid}@connectflow.local`;
   const name = (req.user!.name as string | undefined) || undefined;
   return getOrCreateUser(uid, email, name);
+}
+
+async function getTodaySentCount(userId: number): Promise<number> {
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const todaysCampaigns = await db
+    .select({ sentCount: campaigns.sentCount })
+    .from(campaigns)
+    .where(and(eq(campaigns.userId, userId), gte(campaigns.createdAt, startOfToday)));
+  return todaysCampaigns.reduce((acc, c) => acc + c.sentCount, 0);
 }
 
 function sanitizeIntegration(row: typeof integrations.$inferSelect | undefined) {
@@ -316,19 +326,146 @@ app.post('/api/webhooks/email', async (req, res) => {
   }
 });
 
+// Authenticated: Simulate Provider Webhook Delivery / Bounce / STOP Event
+app.post('/api/webhooks/simulate', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await resolveDbUser(req);
+    const recipientId = parsePositiveId(req.body.recipientId);
+    const event = String(req.body.event || '');
+    const customError = req.body.errorMessage ? String(req.body.errorMessage).trim() : '';
+
+    if (!recipientId || !['delivered', 'read', 'failed', 'bounced', 'whatsapp_stop'].includes(event)) {
+      return res.status(400).json({ error: 'Valid recipientId and webhook event are required.' });
+    }
+
+    const [joined] = await db
+      .select({
+        recipient: campaignRecipients,
+        campaign: campaigns,
+      })
+      .from(campaignRecipients)
+      .innerJoin(campaigns, eq(campaignRecipients.campaignId, campaigns.id))
+      .where(and(eq(campaignRecipients.id, recipientId), eq(campaigns.userId, dbUser.id)))
+      .limit(1);
+
+    if (!joined) {
+      return res.status(404).json({ error: 'Recipient record not found.' });
+    }
+
+    const { recipient: rec, campaign } = joined;
+
+    let nextStatus = rec.status;
+    let nextError: string | null = rec.errorMessage;
+    if (event === 'delivered') {
+      nextStatus = 'delivered';
+      nextError = null;
+    } else if (event === 'read') {
+      nextStatus = 'read';
+      nextError = null;
+    } else if (event === 'failed') {
+      nextStatus = 'failed';
+      nextError = customError || 'Simulated delivery error: carrier rejected message';
+    } else if (event === 'bounced') {
+      nextStatus = 'bounced';
+      nextError = customError || '550 5.1.1 Mailbox unavailable (simulated bounce)';
+      if (rec.contactId) {
+        await markContactUnsubscribed(rec.contactId, dbUser.id, 'email');
+      }
+    } else if (event === 'whatsapp_stop') {
+      nextStatus = rec.status === 'queued' ? 'delivered' : rec.status;
+      if (rec.contactId) {
+        await markContactUnsubscribed(rec.contactId, dbUser.id, 'whatsapp');
+      }
+    }
+
+    const [updatedRecipient] = await db
+      .update(campaignRecipients)
+      .set({
+        status: nextStatus,
+        errorMessage: nextError,
+        updatedAt: new Date(),
+      })
+      .where(eq(campaignRecipients.id, rec.id))
+      .returning();
+
+    const allRecs = await db
+      .select()
+      .from(campaignRecipients)
+      .where(eq(campaignRecipients.campaignId, campaign.id));
+
+    const sentCount = allRecs.filter((r) => ['sent', 'delivered', 'read'].includes(r.status)).length;
+    const deliveredCount = allRecs.filter((r) => ['delivered', 'read'].includes(r.status)).length;
+    const readCount = allRecs.filter((r) => r.status === 'read').length;
+    const bouncedCount = allRecs.filter((r) => r.status === 'bounced').length;
+    const failedCount = allRecs.filter((r) => r.status === 'failed').length;
+
+    const [updatedCampaign] = await db
+      .update(campaigns)
+      .set({ sentCount, deliveredCount, readCount, bouncedCount, failedCount })
+      .where(eq(campaigns.id, campaign.id))
+      .returning();
+
+    await db.insert(auditLogs).values({
+      userId: dbUser.id,
+      action: 'webhook_simulated',
+      channel: campaign.channel,
+      details: `Simulated ${event.toUpperCase()} webhook on "${campaign.name}" for ${rec.destination}.`,
+    });
+
+    res.json({ campaign: updatedCampaign, recipient: updatedRecipient });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Webhook simulation failed' });
+  }
+});
+
+// Authenticated: Recent Dispatched Recipients (for webhook simulation console)
+app.get('/api/recipients/recent', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await resolveDbUser(req);
+    const rows = await db
+      .select({
+        id: campaignRecipients.id,
+        campaignId: campaigns.id,
+        campaignName: campaigns.name,
+        channel: campaigns.channel,
+        contactName: campaignRecipients.contactName,
+        destination: campaignRecipients.destination,
+        status: campaignRecipients.status,
+        providerMessageId: campaignRecipients.providerMessageId,
+        updatedAt: campaignRecipients.updatedAt,
+      })
+      .from(campaignRecipients)
+      .innerJoin(campaigns, eq(campaignRecipients.campaignId, campaigns.id))
+      .where(eq(campaigns.userId, dbUser.id))
+      .orderBy(desc(campaignRecipients.updatedAt))
+      .limit(15);
+
+    res.json({ recipients: rows });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Failed to fetch recent recipients' });
+  }
+});
+
 // Authenticated User Profile & Preferences
 app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
   try {
     const dbUser = await resolveDbUser(req);
-    const [integration] = await db
-      .select()
-      .from(integrations)
-      .where(eq(integrations.userId, dbUser.id))
-      .limit(1);
+    const [[integration], todaySent] = await Promise.all([
+      db
+        .select()
+        .from(integrations)
+        .where(eq(integrations.userId, dbUser.id))
+        .limit(1),
+      getTodaySentCount(dbUser.id),
+    ]);
 
     res.json({
       user: dbUser,
       integrations: sanitizeIntegration(integration),
+      quota: {
+        todaySent,
+        dailyLimit: dbUser.dailySendLimit,
+      },
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to load profile' });
@@ -1237,6 +1374,99 @@ app.post('/api/contacts/bulk-action', requireAuth, async (req: AuthRequest, res)
   }
 });
 
+// Merge Duplicate Contacts & Preserve Outreach History
+app.post('/api/contacts/merge', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await resolveDbUser(req);
+    const primaryId = parsePositiveId(req.body.primaryId);
+    const duplicateIds: number[] = Array.isArray(req.body.duplicateIds)
+      ? Array.from(
+          new Set(
+            req.body.duplicateIds
+              .map((id: unknown) => parsePositiveId(id))
+              .filter((id: number | null): id is number => Boolean(id) && id !== primaryId)
+          )
+        )
+      : [];
+
+    if (!primaryId || duplicateIds.length === 0) {
+      return res.status(400).json({ error: 'Provide a primary contact ID and at least one duplicate ID.' });
+    }
+
+    const allIds = [primaryId, ...duplicateIds];
+    const rows = await db
+      .select()
+      .from(contacts)
+      .where(and(eq(contacts.userId, dbUser.id), inArray(contacts.id, allIds)));
+
+    const primary = rows.find((r) => r.id === primaryId);
+    const dupes = rows.filter((r) => duplicateIds.includes(r.id));
+
+    if (!primary || dupes.length === 0) {
+      return res.status(404).json({ error: 'Matching contacts not found in workspace.' });
+    }
+
+    const mergedTags = Array.from(
+      new Set([
+        ...(primary.tags || []),
+        ...dupes.flatMap((d) => d.tags || []),
+      ])
+    );
+    const mergedGroupIds = Array.from(
+      new Set([
+        ...(primary.groupIds || []),
+        ...dupes.flatMap((d) => d.groupIds || []),
+      ])
+    );
+
+    const anyWaOptOut = [primary, ...dupes].find((c) => c.whatsappOptOutAt)?.whatsappOptOutAt || null;
+    const anyEmailUnsub = [primary, ...dupes].find((c) => c.emailUnsubscribedAt)?.emailUnsubscribedAt || null;
+    const anySuppressedEmail = [primary, ...dupes].some((c) => c.suppressedEmail);
+
+    const nextPhone = primary.phone || dupes.find((d) => Boolean(d.phone))?.phone || null;
+    const nextEmail = primary.email || dupes.find((d) => Boolean(d.email))?.email || null;
+    const nextWaOptIn = anyWaOptOut ? false : [primary, ...dupes].some((c) => c.whatsappOptIn);
+    const nextEmailOptIn =
+      anySuppressedEmail || anyEmailUnsub ? false : [primary, ...dupes].some((c) => c.emailOptIn);
+
+    const [updatedPrimary] = await db
+      .update(contacts)
+      .set({
+        phone: nextPhone,
+        email: nextEmail,
+        tags: mergedTags,
+        groupIds: mergedGroupIds,
+        whatsappOptIn: nextWaOptIn,
+        emailOptIn: nextEmailOptIn,
+        whatsappOptOutAt: anyWaOptOut,
+        emailUnsubscribedAt: anyEmailUnsub,
+        suppressedEmail: anySuppressedEmail,
+      })
+      .where(and(eq(contacts.id, primary.id), eq(contacts.userId, dbUser.id)))
+      .returning();
+
+    const dupeIdList = dupes.map((d) => d.id);
+    await db
+      .update(campaignRecipients)
+      .set({ contactId: primary.id })
+      .where(inArray(campaignRecipients.contactId, dupeIdList));
+
+    await db
+      .delete(contacts)
+      .where(and(eq(contacts.userId, dbUser.id), inArray(contacts.id, dupeIdList)));
+
+    await db.insert(auditLogs).values({
+      userId: dbUser.id,
+      action: 'contacts_merged',
+      details: `Merged ${dupeIdList.length} duplicate contact(s) into "${updatedPrimary.name}".`,
+    });
+
+    res.json({ contact: updatedPrimary, mergedCount: dupeIdList.length });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Contact merge failed' });
+  }
+});
+
 app.get('/api/search', requireAuth, async (req: AuthRequest, res) => {
   try {
     const dbUser = await resolveDbUser(req);
@@ -1573,6 +1803,15 @@ app.post('/api/campaigns', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const isScheduled = Boolean(scheduledAt && new Date(scheduledAt).getTime() > Date.now() + 5000);
+    if (!isScheduled) {
+      const todaySent = await getTodaySentCount(dbUser.id);
+      if (todaySent + eligibleContacts.length > dbUser.dailySendLimit) {
+        const remaining = Math.max(0, dbUser.dailySendLimit - todaySent);
+        return res.status(400).json({
+          error: `Daily quota exceeded (${todaySent} already sent today; ${remaining} remaining of ${dbUser.dailySendLimit}). Schedule for tomorrow or raise your daily limit in Settings.`,
+        });
+      }
+    }
     const executionMode =
       channel === 'whatsapp'
         ? integration?.whatsappConnected && integration.whatsappMode === 'live'
@@ -1709,6 +1948,17 @@ app.post('/api/campaigns/ab-split', requireAuth, async (req: AuthRequest, res) =
       });
     }
 
+    const isScheduled = Boolean(scheduledAt && new Date(scheduledAt).getTime() > Date.now() + 5000);
+    if (!isScheduled) {
+      const todaySent = await getTodaySentCount(dbUser.id);
+      if (todaySent + eligibleContacts.length > dbUser.dailySendLimit) {
+        const remaining = Math.max(0, dbUser.dailySendLimit - todaySent);
+        return res.status(400).json({
+          error: `Daily quota exceeded (${todaySent} already sent today; ${remaining} remaining of ${dbUser.dailySendLimit}). Schedule for tomorrow or raise your daily limit in Settings.`,
+        });
+      }
+    }
+
     // Deterministic unbiased shuffle before splitting
     const poolContacts = [...eligibleContacts];
     for (let i = poolContacts.length - 1; i > 0; i--) {
@@ -1724,7 +1974,6 @@ app.post('/api/campaigns/ab-split', requireAuth, async (req: AuthRequest, res) =
     const groupA = poolContacts.slice(0, countA);
     const groupB = poolContacts.slice(countA);
 
-    const isScheduled = Boolean(scheduledAt && new Date(scheduledAt).getTime() > Date.now() + 5000);
     const executionMode =
       channel === 'whatsapp'
         ? integration?.whatsappConnected && integration.whatsappMode === 'live'

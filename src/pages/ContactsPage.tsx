@@ -16,6 +16,7 @@ import {
   Download,
   Tag,
   Clock,
+  GitMerge,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { Contact, ContactGroup, ContactHistoryItem } from '../types';
@@ -34,7 +35,7 @@ export const ContactsPage: React.FC = () => {
   const [selectedGroupId, setSelectedGroupId] = useState<number | 'all'>('all');
   const [selectedTag, setSelectedTag] = useState<string>('all');
   const [activityFilter, setActivityFilter] = useState<'all' | 'never' | '7d' | 'recent'>('all');
-  const [consentFilter, setConsentFilter] = useState<'all' | 'whatsapp' | 'email' | 'suppressed'>('all');
+  const [consentFilter, setConsentFilter] = useState<'all' | 'whatsapp' | 'email' | 'both' | 'suppressed'>('all');
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [inspectedContact, setInspectedContact] = useState<Contact | null>(null);
   const [contactHistory, setContactHistory] = useState<ContactHistoryItem[]>([]);
@@ -47,6 +48,9 @@ export const ContactsPage: React.FC = () => {
   const [editingContact, setEditingContact] = useState<Contact | null>(null);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [dedupeModalOpen, setDedupeModalOpen] = useState(false);
+  const [primaryByCluster, setPrimaryByCluster] = useState<Record<number, number>>({});
+  const [mergingClusterIdx, setMergingClusterIdx] = useState<number | null>(null);
 
   // Contact Form State
   const [formName, setFormName] = useState('');
@@ -151,10 +155,27 @@ export const ContactsPage: React.FC = () => {
           return false;
         }
       }
-      if (consentFilter === 'whatsapp' && (!c.whatsappOptIn || Boolean(c.whatsappOptOutAt))) {
+      if (consentFilter === 'whatsapp' && (!c.whatsappOptIn || Boolean(c.whatsappOptOutAt) || !c.phone)) {
         return false;
       }
-      if (consentFilter === 'email' && (!c.emailOptIn || c.suppressedEmail || Boolean(c.emailUnsubscribedAt))) {
+      if (
+        consentFilter === 'email' &&
+        (!c.emailOptIn || c.suppressedEmail || Boolean(c.emailUnsubscribedAt) || !c.email)
+      ) {
+        return false;
+      }
+      if (
+        consentFilter === 'both' &&
+        !(
+          c.whatsappOptIn &&
+          !c.whatsappOptOutAt &&
+          Boolean(c.phone) &&
+          c.emailOptIn &&
+          !c.suppressedEmail &&
+          !c.emailUnsubscribedAt &&
+          Boolean(c.email)
+        )
+      ) {
         return false;
       }
       if (
@@ -168,6 +189,107 @@ export const ContactsPage: React.FC = () => {
       return true;
     });
   }, [contacts, search, selectedGroupId, selectedTag, activityFilter, consentFilter]);
+
+  const audienceSummary = useMemo(() => {
+    const waReady = contacts.filter((c) => c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone)).length;
+    const emailReady = contacts.filter(
+      (c) => c.emailOptIn && !c.suppressedEmail && !c.emailUnsubscribedAt && Boolean(c.email)
+    ).length;
+    const bothReady = contacts.filter(
+      (c) =>
+        c.whatsappOptIn &&
+        !c.whatsappOptOutAt &&
+        Boolean(c.phone) &&
+        c.emailOptIn &&
+        !c.suppressedEmail &&
+        !c.emailUnsubscribedAt &&
+        Boolean(c.email)
+    ).length;
+    const suppressed = contacts.filter(
+      (c) => c.suppressedEmail || Boolean(c.emailUnsubscribedAt) || Boolean(c.whatsappOptOutAt)
+    ).length;
+    return { total: contacts.length, waReady, emailReady, bothReady, suppressed };
+  }, [contacts]);
+
+  const duplicateClusters = useMemo(() => {
+    const parent = new Map<number, number>();
+    const find = (x: number): number => {
+      const p = parent.get(x) ?? x;
+      if (p !== x) {
+        const root = find(p);
+        parent.set(x, root);
+        return root;
+      }
+      return p;
+    };
+    const union = (a: number, b: number) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent.set(rb, ra);
+    };
+
+    const byPhone = new Map<string, number>();
+    const byEmail = new Map<string, number>();
+
+    for (const c of contacts) {
+      parent.set(c.id, c.id);
+      const digits = (c.phone || '').replace(/\D/g, '');
+      if (digits.length >= 7) {
+        const existing = byPhone.get(digits);
+        if (existing) union(existing, c.id);
+        else byPhone.set(digits, c.id);
+      }
+      const em = (c.email || '').trim().toLowerCase();
+      if (em) {
+        const existing = byEmail.get(em);
+        if (existing) union(existing, c.id);
+        else byEmail.set(em, c.id);
+      }
+    }
+
+    const grouped = new Map<number, Contact[]>();
+    for (const c of contacts) {
+      const root = find(c.id);
+      const list = grouped.get(root) || [];
+      list.push(c);
+      grouped.set(root, list);
+    }
+
+    return Array.from(grouped.values())
+      .filter((list) => list.length > 1)
+      .map((list) => {
+        const sorted = [...list].sort(
+          (a, b) => (b.messagesSent ?? 0) - (a.messagesSent ?? 0) || a.id - b.id
+        );
+        const reason =
+          sorted[0].email && sorted.slice(1).some((d) => d.email?.toLowerCase() === sorted[0].email?.toLowerCase())
+            ? sorted[0].email!
+            : sorted[0].phone || 'Matching identifier';
+        return { reason, contacts: sorted };
+      });
+  }, [contacts]);
+
+  const handleMergeCluster = async (clusterIdx: number) => {
+    const cluster = duplicateClusters[clusterIdx];
+    if (!cluster) return;
+    const primaryId = primaryByCluster[clusterIdx] || cluster.contacts[0].id;
+    const duplicateIds = cluster.contacts.filter((c) => c.id !== primaryId).map((c) => c.id);
+    if (!duplicateIds.length) return;
+
+    setMergingClusterIdx(clusterIdx);
+    try {
+      await apiRequest('/api/contacts/merge', {
+        method: 'POST',
+        body: JSON.stringify({ primaryId, duplicateIds }),
+      });
+      await loadData();
+      showToast('Duplicates merged', `Merged ${duplicateIds.length} duplicate record(s).`, 'success');
+    } catch (err: any) {
+      showToast('Merge failed', err.message, 'error');
+    } finally {
+      setMergingClusterIdx(null);
+    }
+  };
 
   const importDuplicateCount = useMemo(() => {
     if (!importRows.length) return 0;
@@ -553,6 +675,19 @@ export const ContactsPage: React.FC = () => {
         </p>
 
         <div className="flex flex-wrap items-center gap-2">
+          {duplicateClusters.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setPrimaryByCluster({});
+                setDedupeModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-md hover:bg-amber-100 transition-colors whitespace-nowrap"
+            >
+              <GitMerge className="w-3.5 h-3.5" />
+              <span>Merge Duplicates ({duplicateClusters.length})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setGroupModalOpen(true)}
@@ -589,6 +724,33 @@ export const ContactsPage: React.FC = () => {
             <span>Add Contact</span>
           </button>
         </div>
+      </div>
+
+      {/* Audience Channel Readiness Strip */}
+      <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 overflow-hidden">
+        {(
+          [
+            ['all', 'Total Audience', audienceSummary.total, 'text-slate-900'],
+            ['whatsapp', 'WhatsApp Ready', audienceSummary.waReady, 'text-emerald-700'],
+            ['email', 'Email Ready', audienceSummary.emailReady, 'text-blue-600'],
+            ['both', 'Omnichannel Ready', audienceSummary.bothReady, 'text-slate-900'],
+            ['suppressed', 'Opted-Out / Suppr.', audienceSummary.suppressed, 'text-red-600'],
+          ] as const
+        ).map(([key, label, count, accent]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setConsentFilter(key)}
+            className={`p-3.5 text-left transition-colors ${
+              consentFilter === key ? 'bg-[#F8FAFC]' : 'hover:bg-[#F8FAFC]/70'
+            }`}
+          >
+            <p className="text-[11px] text-slate-500">{label}</p>
+            <p className={`font-display text-xl font-semibold mt-0.5 tabular-nums ${accent}`}>
+              {count.toLocaleString()}
+            </p>
+          </button>
+        ))}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 items-start">
@@ -684,7 +846,7 @@ export const ContactsPage: React.FC = () => {
               </select>
 
               <div className="flex items-center gap-0.5 p-0.5 bg-[#F8FAFC] border border-slate-200 rounded-md">
-                {(['all', 'whatsapp', 'email', 'suppressed'] as const).map((f) => (
+                {(['all', 'whatsapp', 'email', 'both', 'suppressed'] as const).map((f) => (
                   <button
                     key={f}
                     type="button"
@@ -701,7 +863,9 @@ export const ContactsPage: React.FC = () => {
                         ? 'WA Opt-In'
                         : f === 'email'
                           ? 'Email Opt-In'
-                          : 'Suppressed'}
+                          : f === 'both'
+                            ? 'Both'
+                            : 'Suppressed'}
                   </button>
                 ))}
               </div>
@@ -1626,6 +1790,100 @@ export const ContactsPage: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Duplicate Contact Resolver Modal */}
+      {dedupeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-base font-semibold text-slate-900">
+                  Duplicate Contacts Resolver
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Merging combines tags, groups, missing fields, and historical outreach records into the primary contact.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDedupeModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4">
+              {duplicateClusters.length === 0 ? (
+                <p className="text-sm text-slate-500 text-center py-8">
+                  All duplicate contacts have been resolved.
+                </p>
+              ) : (
+                duplicateClusters.map((cluster, idx) => {
+                  const selectedPrimaryId = primaryByCluster[idx] || cluster.contacts[0].id;
+                  return (
+                    <div
+                      key={idx}
+                      className="border border-slate-200 rounded-lg overflow-hidden"
+                    >
+                      <div className="px-4 py-2.5 bg-[#F8FAFC] border-b border-slate-200 flex items-center justify-between gap-2">
+                        <p className="text-xs font-mono text-slate-700 truncate">
+                          Match: {cluster.reason} · {cluster.contacts.length} records
+                        </p>
+                        <button
+                          type="button"
+                          disabled={mergingClusterIdx === idx}
+                          onClick={() => handleMergeCluster(idx)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <GitMerge className="w-3.5 h-3.5" />
+                          <span>{mergingClusterIdx === idx ? 'Merging...' : 'Merge Cluster'}</span>
+                        </button>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {cluster.contacts.map((c) => (
+                          <label
+                            key={c.id}
+                            className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs hover:bg-slate-50 cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <input
+                                type="radio"
+                                name={`cluster-${idx}`}
+                                checked={selectedPrimaryId === c.id}
+                                onChange={() =>
+                                  setPrimaryByCluster((prev) => ({ ...prev, [idx]: c.id }))
+                                }
+                                className="text-blue-600"
+                              />
+                              <div className="min-w-0">
+                                <p className="font-semibold text-slate-900 truncate">
+                                  {c.name}{' '}
+                                  {selectedPrimaryId === c.id && (
+                                    <span className="text-[11px] font-mono text-blue-600 font-normal">
+                                      (Primary)
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[11px] font-mono text-slate-500 truncate">
+                                  {[c.phone, c.email].filter(Boolean).join(' · ')}
+                                </p>
+                              </div>
+                            </div>
+                            <span className="text-[11px] font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                              {c.messagesSent ?? 0} sent · {c.tags.length} tags
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
         </div>
       )}

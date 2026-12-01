@@ -12,6 +12,7 @@ import {
   Activity,
   Search,
   Download,
+  Webhook,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
@@ -20,8 +21,20 @@ import { useToast } from '../components/ToastContext';
 import { ConnectWhatsAppModal } from '../components/ConnectWhatsAppModal';
 import { ConnectEmailModal } from '../components/ConnectEmailModal';
 
+interface RecentRecipientOption {
+  id: number;
+  campaignId: number;
+  campaignName: string;
+  channel: 'whatsapp' | 'email';
+  contactName: string;
+  destination: string;
+  status: string;
+  providerMessageId: string | null;
+  updatedAt: string;
+}
+
 export const SettingsPage: React.FC = () => {
-  const { profile, integrations, refreshProfile, logout } = useAuth();
+  const { profile, integrations, quota, refreshProfile, logout } = useAuth();
   const { showToast } = useToast();
 
   const [displayName, setDisplayName] = useState('');
@@ -35,6 +48,9 @@ export const SettingsPage: React.FC = () => {
   const [waModalOpen, setWaModalOpen] = useState(false);
   const [emailModalOpen, setEmailModalOpen] = useState(false);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [recentRecipients, setRecentRecipients] = useState<RecentRecipientOption[]>([]);
+  const [simRecipientId, setSimRecipientId] = useState<string>('');
+  const [simulatingEvent, setSimulatingEvent] = useState<string | null>(null);
   const [auditSearch, setAuditSearch] = useState('');
   const [auditChannelFilter, setAuditChannelFilter] = useState<'all' | 'whatsapp' | 'email' | 'system'>('all');
   const [testingChannel, setTestingChannel] = useState<'whatsapp' | 'email' | null>(null);
@@ -53,15 +69,24 @@ export const SettingsPage: React.FC = () => {
     }
   }, [profile]);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const res = await apiRequest<{ logs: AuditLog[] }>('/api/audit-logs');
-        setAuditLogs(res.logs);
-      } catch {
-        // Ignore if unavailable
+  const loadSettingsTelemetry = async () => {
+    try {
+      const [logsRes, recRes] = await Promise.all([
+        apiRequest<{ logs: AuditLog[] }>('/api/audit-logs'),
+        apiRequest<{ recipients: RecentRecipientOption[] }>('/api/recipients/recent'),
+      ]);
+      setAuditLogs(logsRes.logs);
+      setRecentRecipients(recRes.recipients);
+      if (recRes.recipients.length > 0 && !simRecipientId) {
+        setSimRecipientId(String(recRes.recipients[0].id));
       }
-    })();
+    } catch {
+      // Ignore if unavailable
+    }
+  };
+
+  useEffect(() => {
+    void loadSettingsTelemetry();
   }, []);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -146,6 +171,37 @@ export const SettingsPage: React.FC = () => {
       showToast('Webhook URL copied', url, 'info');
     } catch {
       showToast('Copy failed', 'Unable to copy to clipboard', 'error');
+    }
+  };
+
+  const selectedSimRecipient = useMemo(
+    () => recentRecipients.find((r) => String(r.id) === simRecipientId) || recentRecipients[0] || null,
+    [recentRecipients, simRecipientId]
+  );
+
+  const handleSimulateWebhook = async (
+    event: 'delivered' | 'read' | 'failed' | 'bounced' | 'whatsapp_stop'
+  ) => {
+    if (!selectedSimRecipient) return;
+    setSimulatingEvent(event);
+    try {
+      await apiRequest('/api/webhooks/simulate', {
+        method: 'POST',
+        body: JSON.stringify({
+          recipientId: selectedSimRecipient.id,
+          event,
+        }),
+      });
+      await loadSettingsTelemetry();
+      showToast(
+        'Webhook callback processed',
+        `${selectedSimRecipient.destination} → ${event.replace('_', ' ').toUpperCase()}`,
+        event === 'bounced' || event === 'whatsapp_stop' || event === 'failed' ? 'info' : 'success'
+      );
+    } catch (err: any) {
+      showToast('Simulation failed', err.message, 'error');
+    } finally {
+      setSimulatingEvent(null);
     }
   };
 
@@ -245,9 +301,16 @@ export const SettingsPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Daily Campaign Recipient Limit
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Daily Campaign Recipient Limit
+                  </label>
+                  {quota && (
+                    <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                      {quota.todaySent} / {dailySendLimit} used today
+                    </span>
+                  )}
+                </div>
                 <input
                   type="number"
                   min={10}
@@ -508,6 +571,82 @@ export const SettingsPage: React.FC = () => {
                 </>
               )}
             </div>
+          </div>
+
+          {/* Interactive Webhook Event Simulator */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Webhook className="w-4 h-4 text-slate-500 shrink-0" />
+                <h2 className="font-display text-sm font-semibold text-slate-900">
+                  Webhook Simulator
+                </h2>
+              </div>
+              {selectedSimRecipient && (
+                <span className="text-[11px] font-mono text-slate-500 uppercase">
+                  {selectedSimRecipient.status}
+                </span>
+              )}
+            </div>
+
+            {recentRecipients.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                Dispatch a campaign first to test live delivery, read, bounce, and STOP callbacks against real recipients.
+              </p>
+            ) : (
+              <>
+                <select
+                  value={selectedSimRecipient ? String(selectedSimRecipient.id) : ''}
+                  onChange={(e) => setSimRecipientId(e.target.value)}
+                  aria-label="Select recent recipient to simulate webhook"
+                  className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg bg-[#F8FAFC] text-slate-800 font-mono"
+                >
+                  {recentRecipients.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      [{r.channel.toUpperCase()}] {r.destination} · {r.campaignName} ({r.status})
+                    </option>
+                  ))}
+                </select>
+
+                {selectedSimRecipient && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      selectedSimRecipient.channel === 'whatsapp'
+                        ? [
+                            ['delivered', 'Delivered'],
+                            ['read', 'Read'],
+                            ['whatsapp_stop', 'STOP Opt-Out'],
+                            ['failed', 'Failed'],
+                          ]
+                        : [
+                            ['delivered', 'Delivered'],
+                            ['read', 'Opened'],
+                            ['bounced', 'Bounce & Suppress'],
+                            ['failed', 'Failed'],
+                          ]
+                    ).map(([ev, label]) => (
+                      <button
+                        key={ev}
+                        type="button"
+                        disabled={Boolean(simulatingEvent)}
+                        onClick={() =>
+                          handleSimulateWebhook(
+                            ev as 'delivered' | 'read' | 'failed' | 'bounced' | 'whatsapp_stop'
+                          )
+                        }
+                        className={`px-2.5 py-1.5 text-[11px] font-medium border rounded-md transition-colors disabled:opacity-50 whitespace-nowrap ${
+                          ev === 'bounced' || ev === 'whatsapp_stop' || ev === 'failed'
+                            ? 'border-red-200 text-red-700 bg-white hover:bg-red-50'
+                            : 'border-slate-200 text-slate-700 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        {simulatingEvent === ev ? 'Updating...' : label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </div>
       </div>

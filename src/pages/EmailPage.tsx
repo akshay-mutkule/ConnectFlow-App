@@ -26,12 +26,16 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ToastContext';
 import { ConnectEmailModal } from '../components/ConnectEmailModal';
 import { sanitizeEmailHtml } from '../lib/sanitize';
-import { countMissingVariableContacts, personalizeText } from '../lib/personalize';
+import {
+  analyzeEmailContent,
+  analyzePersonalization,
+  personalizeText,
+} from '../lib/personalize';
 
 export const EmailPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { integrations, profile } = useAuth();
+  const { integrations, profile, quota, refreshProfile } = useAuth();
   const { showToast } = useToast();
 
   const [contacts, setContacts] = useState<Contact[]>([]);
@@ -363,15 +367,23 @@ export const EmailPage: React.FC = () => {
     showToast('CTA button inserted', 'Switch to HTML or edit the link label directly.', 'info');
   };
 
-  const dailyLimit = profile?.dailySendLimit || 500;
-  const overQuota = recipientSet.length > dailyLimit;
-  const missingVarContacts = useMemo(
+  const dailyLimit = quota?.dailyLimit || profile?.dailySendLimit || 500;
+  const todaySent = quota?.todaySent ?? 0;
+  const remainingQuota = Math.max(0, dailyLimit - todaySent);
+  const overQuota = scheduleEnabled
+    ? recipientSet.length > dailyLimit
+    : recipientSet.length > remainingQuota;
+  const personalizationAudit = useMemo(
     () =>
-      countMissingVariableContacts(
+      analyzePersonalization(
         abMode ? `${subject} ${body} ${variantBSubject} ${variantBBody}` : `${subject} ${body}`,
         recipientSet
       ),
     [abMode, subject, body, variantBSubject, variantBBody, recipientSet]
+  );
+  const contentAudit = useMemo(
+    () => analyzeEmailContent(activeSubject, activeBody),
+    [activeSubject, activeBody]
   );
 
   const handleSelectTemplate = (id: string) => {
@@ -527,6 +539,7 @@ export const EmailPage: React.FC = () => {
           `${res.variantA.totalRecipients} in Variant A · ${res.variantB.totalRecipients} in Variant B`,
           'success'
         );
+        void refreshProfile();
         navigate('/campaigns');
         return;
       }
@@ -555,6 +568,7 @@ export const EmailPage: React.FC = () => {
         `${res.campaign.totalRecipients} recipient(s) processed`,
         'success'
       );
+      void refreshProfile();
       navigate('/campaigns');
     } catch (err: any) {
       showToast('Send failed', err.message, 'error');
@@ -1051,18 +1065,58 @@ export const EmailPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Pre-Flight Guardrail (shown only when quota exceeded or variables missing) */}
-            {(overQuota || missingVarContacts > 0) && (
-              <div className="p-3 rounded-lg bg-[#F8FAFC] border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                {overQuota && (
-                  <span className="text-red-600 font-medium tabular-nums">
-                    Exceeds daily limit ({recipientSet.length} / {dailyLimit} recipients)
+            {/* Pre-Flight Guardrail */}
+            {(overQuota ||
+              personalizationAudit.missingCount > 0 ||
+              personalizationAudit.unknownTokens.length > 0 ||
+              contentAudit.subjectHint ||
+              contentAudit.insecureLinks > 0 ||
+              recipientSet.length > 0) && (
+              <div className="p-3 rounded-lg bg-[#F8FAFC] border border-slate-200 space-y-1.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className={`font-medium tabular-nums ${
+                      overQuota ? 'text-red-600' : 'text-slate-600'
+                    }`}
+                  >
+                    {overQuota
+                      ? scheduleEnabled
+                        ? `Exceeds per-campaign limit (${recipientSet.length} / ${dailyLimit})`
+                        : `Exceeds remaining daily quota (${recipientSet.length} selected · ${remainingQuota} of ${dailyLimit} remaining today)`
+                      : scheduleEnabled
+                        ? `Scheduled send · ${recipientSet.length} recipient(s) queued`
+                        : `Daily quota remaining: ${Math.max(0, remainingQuota - recipientSet.length).toLocaleString()} after send (${todaySent} sent today)`}
                   </span>
+                  <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                    Subject {contentAudit.subjectLength}c · {contentAudit.textChars} body chars
+                    {contentAudit.linkCount > 0 ? ` · ${contentAudit.linkCount} link(s)` : ''}
+                  </span>
+                </div>
+                {personalizationAudit.missingCount > 0 && (
+                  <p className="text-amber-700 font-medium tabular-nums">
+                    {personalizationAudit.missingCount} recipient(s) missing a variable field (fallback used)
+                  </p>
                 )}
-                {missingVarContacts > 0 && (
-                  <span className="text-amber-700 font-medium">
-                    {missingVarContacts} recipient(s) missing a variable field (fallback used)
-                  </span>
+                {personalizationAudit.unknownTokens.length > 0 && (
+                  <p className="text-amber-700 font-medium">
+                    Unsupported variable(s):{' '}
+                    <span className="font-mono">
+                      {personalizationAudit.unknownTokens.join(', ')}
+                    </span>{' '}
+                    (supported: {'{{name}}'}, {'{{first_name}}'}, {'{{email}}'}, {'{{phone}}'})
+                  </p>
+                )}
+                {(contentAudit.subjectHint || contentAudit.insecureLinks > 0) && (
+                  <p className="text-amber-700">
+                    {[
+                      contentAudit.subjectHint,
+                      contentAudit.insecureLinks > 0
+                        ? `${contentAudit.insecureLinks} non-HTTPS link(s) detected`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
                 )}
               </div>
             )}

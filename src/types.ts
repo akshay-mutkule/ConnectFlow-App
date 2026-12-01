@@ -140,6 +140,11 @@ export interface ContactHistoryItem {
   updatedAt: string;
 }
 
+export interface QuotaSummary {
+  todaySent: number;
+  dailyLimit: number;
+}
+
 export interface DashboardData {
   range?: '7d' | '30d' | 'all';
   stats: {
@@ -158,10 +163,7 @@ export interface DashboardData {
     suppressedCount: number;
     whatsappOptOutCount: number;
   };
-  quota?: {
-    todaySent: number;
-    dailyLimit: number;
-  };
+  quota?: QuotaSummary;
   dailyTrend?: DailyTrendPoint[];
   recentCampaigns: Campaign[];
   recentActivity: AuditLog[];

@@ -61,3 +61,65 @@ export function countMissingVariableContacts(
     })
   ).length;
 }
+
+const KNOWN_KEYS = new Set(['name', 'first_name', 'phone', 'email']);
+
+export function analyzePersonalization(
+  template: string,
+  contacts: PersonalizeContact[]
+): {
+  tokens: string[];
+  unknownTokens: string[];
+  missingCount: number;
+} {
+  const allTokenMatches = template.match(/\{\{\s*([^}|]+?)(?:\s*\|[^}]*)?\s*\}\}/g) || [];
+  const tokens = Array.from(new Set(allTokenMatches));
+  const unknownSet = new Set<string>();
+
+  for (const raw of tokens) {
+    const inner = raw.replace(/^\{\{\s*|\s*\}\}$/g, '').split('|')[0].trim().toLowerCase();
+    if (inner && !KNOWN_KEYS.has(inner)) {
+      unknownSet.add(raw);
+    }
+  }
+
+  return {
+    tokens,
+    unknownTokens: Array.from(unknownSet),
+    missingCount: countMissingVariableContacts(template, contacts),
+  };
+}
+
+export function analyzeEmailContent(
+  subject: string,
+  htmlBody: string
+): {
+  subjectLength: number;
+  subjectHint: string | null;
+  linkCount: number;
+  insecureLinks: number;
+  textChars: number;
+} {
+  const cleanSubject = subject.trim();
+  const subjectLength = cleanSubject.length;
+  let subjectHint: string | null = null;
+  if (subjectLength > 0 && subjectLength < 15) {
+    subjectHint = 'Subject is short (<15 chars)';
+  } else if (subjectLength > 75) {
+    subjectHint = 'Long subject (>75 chars) may truncate on mobile';
+  } else if (/[!]{2,}|FREE|URGENT|ACT NOW/i.test(cleanSubject)) {
+    subjectHint = 'Avoid all-caps triggers or repeated "!" in subject';
+  }
+
+  const hrefMatches = htmlBody.match(/href\s*=\s*["']([^"']+)["']/gi) || [];
+  const insecureLinks = hrefMatches.filter((m) => /["']http:\/\//i.test(m)).length;
+  const plainText = htmlBody.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+
+  return {
+    subjectLength,
+    subjectHint,
+    linkCount: hrefMatches.length,
+    insecureLinks,
+    textChars: plainText.length,
+  };
+}
