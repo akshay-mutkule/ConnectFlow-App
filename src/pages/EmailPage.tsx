@@ -145,8 +145,38 @@ export const EmailPage: React.FC = () => {
           if (numId) setSelectedContactIds([numId]);
         }
 
+        const fromFallbackId = searchParams.get('fromFallback');
+        if (fromFallbackId) {
+          try {
+            const fbRes = await apiRequest<{
+              campaign: Campaign;
+              recipients: CampaignRecipient[];
+            }>(`/api/campaigns/${fromFallbackId}`);
+            setCampaignName(`${fbRes.campaign.name} (Email Fallback)`);
+            setSubject(fbRes.campaign.subject || `Follow-up: ${fbRes.campaign.name}`);
+            const escapeHtml = (s: string) =>
+              s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const htmlCopy =
+              fbRes.campaign.channel === 'whatsapp'
+                ? sanitizeEmailHtml(
+                    fbRes.campaign.body
+                      .split(/\n{2,}/)
+                      .map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br/>')}</p>`)
+                      .join('')
+                  )
+                : sanitizeEmailHtml(fbRes.campaign.body);
+            if (htmlCopy) {
+              setBody(htmlCopy);
+              if (visualRef.current) visualRef.current.innerHTML = htmlCopy;
+            }
+          } catch {
+            // Ignore invalid fallback campaign id
+          }
+        }
+
         const fromCampaignId = searchParams.get('fromCampaign');
         const segment = searchParams.get('segment');
+        const excludePair = searchParams.get('excludePair');
         if (fromCampaignId) {
           try {
             const campRes = await apiRequest<{
@@ -154,8 +184,9 @@ export const EmailPage: React.FC = () => {
               recipients: CampaignRecipient[];
             }>(`/api/campaigns/${fromCampaignId}`);
             if (campRes.campaign.channel === 'email') {
-              const suffix =
-                segment === 'issues'
+              const suffix = excludePair
+                ? ' (Winner Rollout)'
+                : segment === 'issues'
                   ? ' (Issues Follow-Up)'
                   : segment === 'delivered'
                     ? ' (Follow-Up)'
@@ -169,34 +200,64 @@ export const EmailPage: React.FC = () => {
               if (campRes.campaign.templateId) {
                 setSelectedTemplateId(String(campRes.campaign.templateId));
               }
-              const eligibleIdSet = new Set(
-                cRes.contacts
-                  .filter(
-                    (c) =>
-                      c.emailOptIn &&
-                      !c.suppressedEmail &&
-                      !c.emailUnsubscribedAt &&
-                      Boolean(c.email)
+              const eligibleContactsList = cRes.contacts.filter(
+                (c) =>
+                  c.emailOptIn &&
+                  !c.suppressedEmail &&
+                  !c.emailUnsubscribedAt &&
+                  Boolean(c.email)
+              );
+              const eligibleIdSet = new Set(eligibleContactsList.map((c) => c.id));
+
+              if (excludePair) {
+                const pairIds = excludePair
+                  .split(',')
+                  .map((v) => Number(v.trim()))
+                  .filter(Boolean);
+                const testedContactIds = new Set<number>();
+                for (const pid of pairIds) {
+                  try {
+                    const pairRes = await apiRequest<{
+                      campaign: Campaign;
+                      recipients: CampaignRecipient[];
+                    }>(`/api/campaigns/${pid}`);
+                    pairRes.recipients.forEach((r) => {
+                      if (r.contactId) testedContactIds.add(r.contactId);
+                    });
+                  } catch {
+                    // Skip unreadable campaign id
+                  }
+                }
+                const unreachedIds = eligibleContactsList
+                  .filter((c) => !testedContactIds.has(c.id))
+                  .map((c) => c.id);
+                setSelectedContactIds(unreachedIds);
+                showToast(
+                  'Winning variant ready',
+                  unreachedIds.length > 0
+                    ? `Selected ${unreachedIds.length} remaining unreached Email contact(s).`
+                    : 'All opted-in Email contacts were already part of this A/B test.',
+                  'info'
+                );
+              } else {
+                const filteredSourceRecipients = campRes.recipients.filter((r) => {
+                  if (segment === 'delivered') {
+                    return r.status === 'delivered' || r.status === 'read' || r.status === 'sent';
+                  }
+                  if (segment === 'issues') {
+                    return r.status === 'failed' || r.status === 'bounced';
+                  }
+                  return true;
+                });
+                const preselected = Array.from(
+                  new Set(
+                    filteredSourceRecipients
+                      .map((r) => r.contactId)
+                      .filter((id): id is number => Boolean(id) && eligibleIdSet.has(id!))
                   )
-                  .map((c) => c.id)
-              );
-              const filteredSourceRecipients = campRes.recipients.filter((r) => {
-                if (segment === 'delivered') {
-                  return r.status === 'delivered' || r.status === 'read' || r.status === 'sent';
-                }
-                if (segment === 'issues') {
-                  return r.status === 'failed' || r.status === 'bounced';
-                }
-                return true;
-              });
-              const preselected = Array.from(
-                new Set(
-                  filteredSourceRecipients
-                    .map((r) => r.contactId)
-                    .filter((id): id is number => Boolean(id) && eligibleIdSet.has(id!))
-                )
-              );
-              if (preselected.length > 0) setSelectedContactIds(preselected);
+                );
+                if (preselected.length > 0) setSelectedContactIds(preselected);
+              }
             }
           } catch {
             // Ignore invalid source campaign id

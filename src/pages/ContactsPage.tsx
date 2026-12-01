@@ -36,6 +36,7 @@ export const ContactsPage: React.FC = () => {
   const [selectedTag, setSelectedTag] = useState<string>('all');
   const [activityFilter, setActivityFilter] = useState<'all' | 'never' | '7d' | 'recent'>('all');
   const [consentFilter, setConsentFilter] = useState<'all' | 'whatsapp' | 'email' | 'both' | 'suppressed'>('all');
+  const [sortBy, setSortBy] = useState<'newest' | 'name' | 'most_sent' | 'least_recent'>('newest');
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [inspectedContact, setInspectedContact] = useState<Contact | null>(null);
   const [contactHistory, setContactHistory] = useState<ContactHistoryItem[]>([]);
@@ -51,6 +52,10 @@ export const ContactsPage: React.FC = () => {
   const [dedupeModalOpen, setDedupeModalOpen] = useState(false);
   const [primaryByCluster, setPrimaryByCluster] = useState<Record<number, number>>({});
   const [mergingClusterIdx, setMergingClusterIdx] = useState<number | null>(null);
+  const [segmentModalOpen, setSegmentModalOpen] = useState(false);
+  const [segmentName, setSegmentName] = useState('');
+  const [segmentDesc, setSegmentDesc] = useState('');
+  const [savingSegment, setSavingSegment] = useState(false);
 
   // Contact Form State
   const [formName, setFormName] = useState('');
@@ -187,8 +192,21 @@ export const ContactsPage: React.FC = () => {
         return false;
       }
       return true;
+    }).sort((a, b) => {
+      if (sortBy === 'name') {
+        return a.name.localeCompare(b.name);
+      }
+      if (sortBy === 'most_sent') {
+        return (b.messagesSent ?? 0) - (a.messagesSent ?? 0) || a.name.localeCompare(b.name);
+      }
+      if (sortBy === 'least_recent') {
+        const ta = a.lastContactedAt ? new Date(a.lastContactedAt).getTime() : 0;
+        const tb = b.lastContactedAt ? new Date(b.lastContactedAt).getTime() : 0;
+        return ta - tb;
+      }
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
-  }, [contacts, search, selectedGroupId, selectedTag, activityFilter, consentFilter]);
+  }, [contacts, search, selectedGroupId, selectedTag, activityFilter, consentFilter, sortBy]);
 
   const audienceSummary = useMemo(() => {
     const waReady = contacts.filter((c) => c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone)).length;
@@ -607,6 +625,50 @@ export const ContactsPage: React.FC = () => {
     }
   };
 
+  const openSaveSegmentModal = () => {
+    const parts: string[] = [];
+    if (selectedTag !== 'all') parts.push(`#${selectedTag}`);
+    if (consentFilter === 'whatsapp') parts.push('WA Ready');
+    else if (consentFilter === 'email') parts.push('Email Ready');
+    else if (consentFilter === 'both') parts.push('Omnichannel');
+    if (activityFilter === 'never') parts.push('Never Contacted');
+    else if (activityFilter === '7d') parts.push('Inactive 7d+');
+    setSegmentName(parts.length > 0 ? parts.join(' · ') : `Segment (${selectedIds.length})`);
+    setSegmentDesc('');
+    setSegmentModalOpen(true);
+  };
+
+  const handleSaveSegmentGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!segmentName.trim() || !selectedIds.length) return;
+    setSavingSegment(true);
+    try {
+      const res = await apiRequest<{ group: ContactGroup; assignedCount: number }>(
+        '/api/groups/from-contacts',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: segmentName.trim(),
+            description: segmentDesc.trim() || null,
+            contactIds: selectedIds,
+          }),
+        }
+      );
+      await loadData();
+      setSegmentModalOpen(false);
+      setSelectedGroupId(res.group.id);
+      showToast(
+        'Segment group saved',
+        `"${res.group.name}" created with ${res.assignedCount} contact(s).`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast('Failed to save segment', err.message, 'error');
+    } finally {
+      setSavingSegment(false);
+    }
+  };
+
   const groupMap = useMemo(() => {
     const m = new Map<number, string>();
     groups.forEach((g) => m.set(g.id, g.name));
@@ -845,6 +907,20 @@ export const ContactsPage: React.FC = () => {
                 <option value="recent">Messaged in Last 7d</option>
               </select>
 
+              <select
+                value={sortBy}
+                onChange={(e) =>
+                  setSortBy(e.target.value as 'newest' | 'name' | 'most_sent' | 'least_recent')
+                }
+                aria-label="Sort contacts"
+                className="px-2.5 py-1.5 text-xs font-medium border border-slate-200 rounded-md bg-white text-slate-700"
+              >
+                <option value="newest">Sort: Newest</option>
+                <option value="name">Sort: Name (A–Z)</option>
+                <option value="most_sent">Sort: Most Engaged</option>
+                <option value="least_recent">Sort: Least Recently Contacted</option>
+              </select>
+
               <div className="flex items-center gap-0.5 p-0.5 bg-[#F8FAFC] border border-slate-200 rounded-md">
                 {(['all', 'whatsapp', 'email', 'both', 'suppressed'] as const).map((f) => (
                   <button
@@ -981,6 +1057,14 @@ export const ContactsPage: React.FC = () => {
                   <option value="email_opt_out">Disable Email Opt-In</option>
                   <option value="unsuppress_email">Clear Email Suppression</option>
                 </select>
+                <button
+                  type="button"
+                  onClick={openSaveSegmentModal}
+                  className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>Save Group</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => navigate(`/whatsapp?contactIds=${selectedIds.join(',')}`)}
@@ -1884,6 +1968,74 @@ export const ContactsPage: React.FC = () => {
                 })
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Save Selection as Reusable Segment Group Modal */}
+      {segmentModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md shadow-xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-base font-semibold text-slate-900">
+                  Save Selection as Group
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+                  {selectedIds.length} contact(s) will be assigned to this reusable segment
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSegmentModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveSegmentGroup} className="p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Segment Group Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={segmentName}
+                  onChange={(e) => setSegmentName(e.target.value)}
+                  placeholder="e.g. Inactive VIP Leads"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Description
+                </label>
+                <input
+                  type="text"
+                  value={segmentDesc}
+                  onChange={(e) => setSegmentDesc(e.target.value)}
+                  placeholder="Optional audience notes"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setSegmentModalOpen(false)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingSegment}
+                  className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-60"
+                >
+                  {savingSegment ? 'Saving...' : 'Save Segment Group'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

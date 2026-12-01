@@ -978,6 +978,68 @@ app.delete('/api/groups/:id', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+// Create a reusable Contact Group directly from selected/filtered contact IDs
+app.post('/api/groups/from-contacts', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await resolveDbUser(req);
+    const name = String(req.body.name || '').trim();
+    const description = req.body.description ? String(req.body.description).trim() : null;
+    const ids: number[] = Array.isArray(req.body.contactIds)
+      ? Array.from(
+          new Set(
+            req.body.contactIds
+              .map((id: unknown) => parsePositiveId(id))
+              .filter((id: number | null): id is number => Boolean(id))
+          )
+        )
+      : [];
+
+    if (!name) {
+      return res.status(400).json({ error: 'Group name is required.' });
+    }
+    if (!ids.length) {
+      return res.status(400).json({ error: 'Select at least one contact to save into this group.' });
+    }
+
+    const ownedContacts = await db
+      .select()
+      .from(contacts)
+      .where(and(eq(contacts.userId, dbUser.id), inArray(contacts.id, ids)));
+
+    if (!ownedContacts.length) {
+      return res.status(404).json({ error: 'No matching contacts found.' });
+    }
+
+    const [createdGroup] = await db
+      .insert(contactGroups)
+      .values({
+        userId: dbUser.id,
+        name,
+        description,
+        isDefault: false,
+      })
+      .returning();
+
+    for (const c of ownedContacts) {
+      const nextGroups = Array.from(new Set([...(c.groupIds || []), createdGroup.id]));
+      await db
+        .update(contacts)
+        .set({ groupIds: nextGroups })
+        .where(and(eq(contacts.id, c.id), eq(contacts.userId, dbUser.id)));
+    }
+
+    await db.insert(auditLogs).values({
+      userId: dbUser.id,
+      action: 'segment_group_created',
+      details: `Saved "${name}" group with ${ownedContacts.length} contact(s).`,
+    });
+
+    res.status(201).json({ group: createdGroup, assignedCount: ownedContacts.length });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Failed to save segment group' });
+  }
+});
+
 // Contacts CRUD + Import
 app.get('/api/contacts', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -1715,6 +1777,76 @@ app.get('/api/campaigns/:id', requireAuth, async (req: AuthRequest, res) => {
     res.json({ campaign, recipients });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to fetch campaign details' });
+  }
+});
+
+// Analyze failed/bounced recipients eligible for automated cross-channel fallback
+app.get('/api/campaigns/:id/fallback-candidates', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await resolveDbUser(req);
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid campaign ID' });
+
+    const [campaign] = await db
+      .select()
+      .from(campaigns)
+      .where(and(eq(campaigns.id, id), eq(campaigns.userId, dbUser.id)))
+      .limit(1);
+
+    if (!campaign) {
+      return res.status(404).json({ error: 'Campaign not found' });
+    }
+
+    const targetChannel: 'whatsapp' | 'email' =
+      campaign.channel === 'email' ? 'whatsapp' : 'email';
+
+    const failedRows = await db
+      .select()
+      .from(campaignRecipients)
+      .where(
+        and(
+          eq(campaignRecipients.campaignId, campaign.id),
+          inArray(campaignRecipients.status, ['failed', 'bounced'])
+        )
+      );
+
+    const contactIds = Array.from(
+      new Set(failedRows.map((r) => r.contactId).filter((cid): cid is number => Boolean(cid)))
+    );
+
+    if (!contactIds.length) {
+      return res.json({
+        targetChannel,
+        failedTotal: failedRows.length,
+        eligibleCount: 0,
+        eligibleContactIds: [],
+        excludedCount: failedRows.length,
+      });
+    }
+
+    const matchedContacts = await db
+      .select()
+      .from(contacts)
+      .where(and(eq(contacts.userId, dbUser.id), inArray(contacts.id, contactIds)));
+
+    const eligibleContactIds = matchedContacts
+      .filter((c) => {
+        if (targetChannel === 'whatsapp') {
+          return c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone);
+        }
+        return c.emailOptIn && !c.suppressedEmail && !c.emailUnsubscribedAt && Boolean(c.email);
+      })
+      .map((c) => c.id);
+
+    res.json({
+      targetChannel,
+      failedTotal: failedRows.length,
+      eligibleCount: eligibleContactIds.length,
+      eligibleContactIds,
+      excludedCount: Math.max(0, failedRows.length - eligibleContactIds.length),
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Failed to analyze fallback candidates' });
   }
 });
 

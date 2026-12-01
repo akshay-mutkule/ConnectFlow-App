@@ -195,7 +195,7 @@ export const DashboardPage: React.FC = () => {
         </Link>
 
         <Link
-          to="/campaigns"
+          to="/campaigns?filter=failed"
           className="p-4 col-span-2 sm:col-span-1 hover:bg-[#F8FAFC] transition-colors"
         >
           <p className="text-xs text-slate-500">Failed Messages</p>
@@ -572,9 +572,19 @@ export const DashboardPage: React.FC = () => {
           {data.channelBreakdown &&
             (data.channelBreakdown.scheduledCount > 0 ||
               data.channelBreakdown.suppressedCount > 0) && (
-              <div className="px-5 py-3 bg-[#F8FAFC] flex items-center justify-between text-[11px] font-mono text-slate-500 tabular-nums">
-                <span>{data.channelBreakdown.scheduledCount} scheduled</span>
-                <span>{data.channelBreakdown.suppressedCount} suppressed</span>
+              <div className="px-5 py-3 bg-[#F8FAFC] flex items-center justify-between text-[11px] font-mono tabular-nums">
+                <Link
+                  to="/campaigns?filter=scheduled"
+                  className="text-slate-600 hover:text-blue-600 transition-colors"
+                >
+                  {data.channelBreakdown.scheduledCount} scheduled →
+                </Link>
+                <Link
+                  to="/contacts"
+                  className="text-slate-500 hover:text-slate-800 transition-colors"
+                >
+                  {data.channelBreakdown.suppressedCount} suppressed
+                </Link>
               </div>
             )}
         </div>

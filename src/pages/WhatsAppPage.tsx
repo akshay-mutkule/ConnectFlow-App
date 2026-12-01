@@ -160,8 +160,32 @@ export const WhatsAppPage: React.FC = () => {
           if (numId) setSelectedContactIds([numId]);
         }
 
+        const fromFallbackId = searchParams.get('fromFallback');
+        if (fromFallbackId) {
+          try {
+            const fbRes = await apiRequest<{
+              campaign: Campaign;
+              recipients: CampaignRecipient[];
+            }>(`/api/campaigns/${fromFallbackId}`);
+            setCampaignName(`${fbRes.campaign.name} (WhatsApp Fallback)`);
+            const plainCopy =
+              fbRes.campaign.channel === 'email'
+                ? fbRes.campaign.body
+                    .replace(/<br\s*\/?>/gi, '\n')
+                    .replace(/<\/p>\s*<p[^>]*>/gi, '\n\n')
+                    .replace(/<[^>]+>/g, '')
+                    .replace(/\n{3,}/g, '\n\n')
+                    .trim()
+                : fbRes.campaign.body;
+            if (plainCopy) setBody(plainCopy);
+          } catch {
+            // Ignore invalid fallback campaign id
+          }
+        }
+
         const fromCampaignId = searchParams.get('fromCampaign');
         const segment = searchParams.get('segment');
+        const excludePair = searchParams.get('excludePair');
         if (fromCampaignId) {
           try {
             const campRes = await apiRequest<{
@@ -169,8 +193,9 @@ export const WhatsAppPage: React.FC = () => {
               recipients: CampaignRecipient[];
             }>(`/api/campaigns/${fromCampaignId}`);
             if (campRes.campaign.channel === 'whatsapp') {
-              const suffix =
-                segment === 'issues'
+              const suffix = excludePair
+                ? ' (Winner Rollout)'
+                : segment === 'issues'
                   ? ' (Issues Follow-Up)'
                   : segment === 'delivered'
                     ? ' (Follow-Up)'
@@ -180,28 +205,60 @@ export const WhatsAppPage: React.FC = () => {
               if (campRes.campaign.templateId) {
                 setSelectedTemplateId(String(campRes.campaign.templateId));
               }
-              const eligibleIdSet = new Set(
-                cRes.contacts
-                  .filter((c) => c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone))
-                  .map((c) => c.id)
+              const eligibleContactsList = cRes.contacts.filter(
+                (c) => c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone)
               );
-              const filteredSourceRecipients = campRes.recipients.filter((r) => {
-                if (segment === 'delivered') {
-                  return r.status === 'delivered' || r.status === 'read' || r.status === 'sent';
+              const eligibleIdSet = new Set(eligibleContactsList.map((c) => c.id));
+
+              if (excludePair) {
+                const pairIds = excludePair
+                  .split(',')
+                  .map((v) => Number(v.trim()))
+                  .filter(Boolean);
+                const testedContactIds = new Set<number>();
+                for (const pid of pairIds) {
+                  try {
+                    const pairRes = await apiRequest<{
+                      campaign: Campaign;
+                      recipients: CampaignRecipient[];
+                    }>(`/api/campaigns/${pid}`);
+                    pairRes.recipients.forEach((r) => {
+                      if (r.contactId) testedContactIds.add(r.contactId);
+                    });
+                  } catch {
+                    // Skip unreadable campaign id
+                  }
                 }
-                if (segment === 'issues') {
-                  return r.status === 'failed' || r.status === 'bounced';
-                }
-                return true;
-              });
-              const preselected = Array.from(
-                new Set(
-                  filteredSourceRecipients
-                    .map((r) => r.contactId)
-                    .filter((id): id is number => Boolean(id) && eligibleIdSet.has(id!))
-                )
-              );
-              if (preselected.length > 0) setSelectedContactIds(preselected);
+                const unreachedIds = eligibleContactsList
+                  .filter((c) => !testedContactIds.has(c.id))
+                  .map((c) => c.id);
+                setSelectedContactIds(unreachedIds);
+                showToast(
+                  'Winning variant ready',
+                  unreachedIds.length > 0
+                    ? `Selected ${unreachedIds.length} remaining unreached WhatsApp contact(s).`
+                    : 'All opted-in WhatsApp contacts were already part of this A/B test.',
+                  'info'
+                );
+              } else {
+                const filteredSourceRecipients = campRes.recipients.filter((r) => {
+                  if (segment === 'delivered') {
+                    return r.status === 'delivered' || r.status === 'read' || r.status === 'sent';
+                  }
+                  if (segment === 'issues') {
+                    return r.status === 'failed' || r.status === 'bounced';
+                  }
+                  return true;
+                });
+                const preselected = Array.from(
+                  new Set(
+                    filteredSourceRecipients
+                      .map((r) => r.contactId)
+                      .filter((id): id is number => Boolean(id) && eligibleIdSet.has(id!))
+                  )
+                );
+                if (preselected.length > 0) setSelectedContactIds(preselected);
+              }
             }
           } catch {
             // Ignore invalid source campaign id

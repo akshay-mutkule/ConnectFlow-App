@@ -21,6 +21,7 @@ import {
   CornerUpRight,
   GitCompare,
   Trophy,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { Campaign, CampaignRecipient } from '../types';
@@ -56,11 +57,29 @@ export const CampaignsPage: React.FC = () => {
   const [confirmDeleteCampaign, setConfirmDeleteCampaign] = useState<Campaign | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [simulatingId, setSimulatingId] = useState<number | null>(null);
+  const [fallbackInfo, setFallbackInfo] = useState<{
+    targetChannel: 'whatsapp' | 'email';
+    failedTotal: number;
+    eligibleCount: number;
+    eligibleContactIds: number[];
+    excludedCount: number;
+  } | null>(null);
   const [abComparePair, setAbComparePair] = useState<{
     baseName: string;
     variantA: Campaign;
     variantB: Campaign;
   } | null>(null);
+
+  const formatScheduleEta = (iso: string | null) => {
+    if (!iso) return 'Scheduled';
+    const diffMs = new Date(iso).getTime() - Date.now();
+    if (diffMs <= 0) return 'Due now';
+    const mins = Math.round(diffMs / 60000);
+    if (mins < 60) return `in ${mins}m`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 48) return `in ${hrs}h ${mins % 60}m`;
+    return `in ${Math.round(hrs / 24)}d`;
+  };
 
   const loadCampaigns = async (silent = false) => {
     if (!silent) setLoading(true);
@@ -79,6 +98,10 @@ export const CampaignsPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const f = searchParams.get('filter') as FilterTab | null;
+    if (f && ['all', 'whatsapp', 'email', 'completed', 'failed', 'scheduled'].includes(f)) {
+      setFilter(f);
+    }
     const cid = searchParams.get('campaignId');
     if (!cid || campaigns.length === 0) return;
     const match = campaigns.find((c) => String(c.id) === cid);
@@ -178,6 +201,7 @@ export const CampaignsPage: React.FC = () => {
   const openDetails = async (c: Campaign) => {
     setDetailCampaign(c);
     setDetailRecipients([]);
+    setFallbackInfo(null);
     setRecipientFilter('all');
     setRecipientSearch('');
     setExpandedRecipientId(null);
@@ -189,6 +213,17 @@ export const CampaignsPage: React.FC = () => {
       );
       setDetailCampaign(res.campaign);
       setDetailRecipients(res.recipients);
+      if (res.campaign.failedCount + res.campaign.bouncedCount > 0) {
+        apiRequest<{
+          targetChannel: 'whatsapp' | 'email';
+          failedTotal: number;
+          eligibleCount: number;
+          eligibleContactIds: number[];
+          excludedCount: number;
+        }>(`/api/campaigns/${c.id}/fallback-candidates`)
+          .then((fb) => setFallbackInfo(fb))
+          .catch(() => setFallbackInfo(null));
+      }
     } catch (err: any) {
       showToast('Failed to load delivery report', err.message, 'error');
     } finally {
@@ -645,9 +680,18 @@ export const CampaignsPage: React.FC = () => {
                         {c.totalRecipients}
                       </td>
                       <td className="py-3.5 px-4 text-xs text-slate-500 font-mono whitespace-nowrap">
-                        {c.scheduledAt && c.status === 'scheduled'
-                          ? `Sched: ${new Date(c.scheduledAt).toLocaleString()}`
-                          : new Date(c.createdAt).toLocaleDateString()}
+                        {c.scheduledAt && (c.status === 'scheduled' || c.status === 'paused') ? (
+                          <div>
+                            <p className="text-slate-700 font-medium">
+                              {formatScheduleEta(c.scheduledAt)}
+                            </p>
+                            <p className="text-[10px] text-slate-400">
+                              {new Date(c.scheduledAt).toLocaleString()}
+                            </p>
+                          </div>
+                        ) : (
+                          new Date(c.createdAt).toLocaleDateString()
+                        )}
                       </td>
                       <td className="py-3.5 px-4">
                         <span
@@ -854,6 +898,28 @@ export const CampaignsPage: React.FC = () => {
                       <CornerUpRight className="w-3.5 h-3.5" />
                       <span>Follow up Issues</span>
                     </button>
+                    {fallbackInfo && fallbackInfo.eligibleCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailOpen(false);
+                          navigate(
+                            `/${fallbackInfo.targetChannel}?contactIds=${fallbackInfo.eligibleContactIds.join(',')}&fromFallback=${detailCampaign.id}`
+                          );
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                          fallbackInfo.targetChannel === 'whatsapp'
+                            ? 'text-emerald-800 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
+                            : 'text-blue-700 bg-blue-50 border-blue-200 hover:bg-blue-100'
+                        }`}
+                      >
+                        <ArrowLeftRight className="w-3.5 h-3.5" />
+                        <span>
+                          Recover via {fallbackInfo.targetChannel === 'whatsapp' ? 'WhatsApp' : 'Email'} (
+                          {fallbackInfo.eligibleCount})
+                        </span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={retrying}
@@ -1465,16 +1531,16 @@ export const CampaignsPage: React.FC = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-500 font-mono tabular-nums">
                     {winnerKey === 'tie'
                       ? 'Both variants performed identically so far.'
-                      : `Variant ${winnerKey} has the strongest overall delivery performance.`}
+                      : `Variant ${winnerKey} leads by ${Math.abs(rateOf(variantA) - rateOf(variantB)).toFixed(1)}% delivery rate`}
                   </p>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setAbComparePair(null)}
-                      className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+                      className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
                     >
                       Close
                     </button>
@@ -1486,13 +1552,26 @@ export const CampaignsPage: React.FC = () => {
                           `/${winnerCampaign.channel}?fromCampaign=${winnerCampaign.id}`
                         );
                       }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap"
                     >
                       <CornerUpRight className="w-3.5 h-3.5" />
+                      <span>Relaunch Same</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAbComparePair(null);
+                        navigate(
+                          `/${winnerCampaign.channel}?fromCampaign=${winnerCampaign.id}&excludePair=${variantA.id},${variantB.id}`
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 whitespace-nowrap"
+                    >
+                      <Trophy className="w-3.5 h-3.5" />
                       <span>
                         {winnerKey === 'tie'
-                          ? 'Reuse Variant A'
-                          : `Relaunch Variant ${winnerKey}`}
+                          ? 'Promote Variant A to Unreached'
+                          : `Promote Variant ${winnerKey} to Unreached`}
                       </span>
                     </button>
                   </div>
