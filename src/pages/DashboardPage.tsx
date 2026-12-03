@@ -505,6 +505,18 @@ export const DashboardPage: React.FC = () => {
               %)
               {waDeliveryRate !== null ? ` · ${waDeliveryRate}% deliv` : ''}
             </p>
+            <div className="h-1 w-full bg-slate-100 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-emerald-600"
+                style={{
+                  width: `${
+                    data.stats.totalContacts > 0
+                      ? Math.min(100, Math.round((data.stats.whatsappOptedIn / data.stats.totalContacts) * 100))
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
             <Link
               to="/whatsapp"
               className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 pt-1"
@@ -532,6 +544,18 @@ export const DashboardPage: React.FC = () => {
               %)
               {emailDeliveryRate !== null ? ` · ${emailDeliveryRate}% deliv` : ''}
             </p>
+            <div className="h-1 w-full bg-slate-100 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-blue-600"
+                style={{
+                  width: `${
+                    data.stats.totalContacts > 0
+                      ? Math.min(100, Math.round((data.stats.emailOptedIn / data.stats.totalContacts) * 100))
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
             <Link
               to="/email"
               className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700 pt-1"
@@ -571,7 +595,8 @@ export const DashboardPage: React.FC = () => {
 
           {data.channelBreakdown &&
             (data.channelBreakdown.scheduledCount > 0 ||
-              data.channelBreakdown.suppressedCount > 0) && (
+              data.channelBreakdown.suppressedCount > 0 ||
+              data.channelBreakdown.whatsappOptOutCount > 0) && (
               <div className="px-5 py-3 bg-[#F8FAFC] flex items-center justify-between text-[11px] font-mono tabular-nums">
                 <Link
                   to="/campaigns?filter=scheduled"
@@ -580,10 +605,11 @@ export const DashboardPage: React.FC = () => {
                   {data.channelBreakdown.scheduledCount} scheduled →
                 </Link>
                 <Link
-                  to="/contacts"
+                  to="/settings"
                   className="text-slate-500 hover:text-slate-800 transition-colors"
                 >
-                  {data.channelBreakdown.suppressedCount} suppressed
+                  {data.channelBreakdown.suppressedCount + data.channelBreakdown.whatsappOptOutCount}{' '}
+                  opted-out/suppr
                 </Link>
               </div>
             )}

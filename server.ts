@@ -29,6 +29,7 @@ import {
   sendEmailMessage,
   sendWhatsAppMessage,
 } from './src/services/messaging.ts';
+import { extractOrderedMetaTemplateParams } from './src/lib/personalize.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -93,6 +94,53 @@ async function getTodaySentCount(userId: number): Promise<number> {
     .from(campaigns)
     .where(and(eq(campaigns.userId, userId), gte(campaigns.createdAt, startOfToday)));
   return todaysCampaigns.reduce((acc, c) => acc + c.sentCount, 0);
+}
+
+async function filterByChannelCooldown(
+  userId: number,
+  channel: 'whatsapp' | 'email',
+  eligibleContacts: (typeof contacts.$inferSelect)[],
+  rawDays: unknown
+): Promise<{
+  allowedContacts: (typeof contacts.$inferSelect)[];
+  skippedCooldownCount: number;
+  cooldownDays: number;
+}> {
+  const parsed = Number(rawDays);
+  const cooldownDays =
+    Number.isFinite(parsed) && parsed > 0 ? Math.min(90, Math.floor(parsed)) : 0;
+  if (!cooldownDays || eligibleContacts.length === 0) {
+    return { allowedContacts: eligibleContacts, skippedCooldownCount: 0, cooldownDays: 0 };
+  }
+
+  const cutoff = new Date(Date.now() - cooldownDays * 24 * 60 * 60 * 1000);
+  const recentRows = await db
+    .select({
+      contactId: campaignRecipients.contactId,
+      status: campaignRecipients.status,
+    })
+    .from(campaignRecipients)
+    .innerJoin(campaigns, eq(campaignRecipients.campaignId, campaigns.id))
+    .where(
+      and(
+        eq(campaigns.userId, userId),
+        eq(campaigns.channel, channel),
+        gte(campaignRecipients.updatedAt, cutoff)
+      )
+    );
+
+  const recentSet = new Set(
+    recentRows
+      .filter((r) => r.contactId && r.status !== 'queued')
+      .map((r) => r.contactId as number)
+  );
+
+  const allowedContacts = eligibleContacts.filter((c) => !recentSet.has(c.id));
+  return {
+    allowedContacts,
+    skippedCooldownCount: eligibleContacts.length - allowedContacts.length,
+    cooldownDays,
+  };
 }
 
 function sanitizeIntegration(row: typeof integrations.$inferSelect | undefined) {
@@ -1677,22 +1725,62 @@ app.delete('/api/templates/:id', requireAuth, async (req: AuthRequest, res) => {
 app.post('/api/campaigns/test-send', requireAuth, async (req: AuthRequest, res) => {
   try {
     const dbUser = await resolveDbUser(req);
-    const { channel, destination, subject, body, fromEmail } = req.body;
+    const { channel, destination, subject, body, fromEmail, templateId, sampleContactId } = req.body;
     const [integration] = await db
       .select()
       .from(integrations)
       .where(eq(integrations.userId, dbUser.id))
       .limit(1);
 
+    let sampleCtx: { name: string; phone?: string | null; email?: string | null } = {
+      name: dbUser.displayName || 'Test Recipient',
+      phone: channel === 'whatsapp' ? String(destination || '') : undefined,
+      email: channel === 'email' ? String(destination || '') : undefined,
+    };
+
+    const parsedSampleId = parsePositiveId(sampleContactId);
+    if (parsedSampleId) {
+      const [sampleRow] = await db
+        .select()
+        .from(contacts)
+        .where(and(eq(contacts.id, parsedSampleId), eq(contacts.userId, dbUser.id)))
+        .limit(1);
+      if (sampleRow) {
+        sampleCtx = {
+          name: sampleRow.name,
+          phone: sampleRow.phone || (channel === 'whatsapp' ? String(destination || '') : undefined),
+          email: sampleRow.email || (channel === 'email' ? String(destination || '') : undefined),
+        };
+      }
+    }
+
     if (channel === 'whatsapp') {
-      const rendered = personalizeMessage(String(body || ''), {
-        name: dbUser.displayName || 'Test Recipient',
-        phone: String(destination || ''),
-      });
+      let waMetaTemplate: typeof templates.$inferSelect | undefined;
+      const parsedTemplateId = parsePositiveId(templateId);
+      if (parsedTemplateId) {
+        const [tpl] = await db
+          .select()
+          .from(templates)
+          .where(and(eq(templates.id, parsedTemplateId), eq(templates.userId, dbUser.id)))
+          .limit(1);
+        if (tpl && tpl.templateCategory === 'whatsapp_approved' && tpl.metaTemplateName) {
+          waMetaTemplate = tpl;
+        }
+      }
+
+      const rawBody = String(body || '');
+      const rendered = personalizeMessage(rawBody, sampleCtx);
+      const templateParams = waMetaTemplate
+        ? extractOrderedMetaTemplateParams(rawBody, sampleCtx).map((p) => p.value)
+        : [];
+
       const result = await sendWhatsAppMessage({
         integration,
         toPhone: String(destination || ''),
         body: rendered,
+        metaTemplateName: waMetaTemplate?.metaTemplateName || null,
+        metaLanguage: waMetaTemplate?.metaLanguage || null,
+        templateParams,
       });
       if (!result.success) {
         return res.status(400).json({ error: result.errorMessage || 'Test WhatsApp send failed' });
@@ -1701,6 +1789,7 @@ app.post('/api/campaigns/test-send', requireAuth, async (req: AuthRequest, res) 
         ok: true,
         simulated: result.simulated,
         messageId: result.providerMessageId,
+        usedTemplate: waMetaTemplate?.metaTemplateName || null,
       });
     }
 
@@ -1712,18 +1801,12 @@ app.post('/api/campaigns/test-send', requireAuth, async (req: AuthRequest, res) 
       });
     }
 
-    const rendered = personalizeMessage(String(body || ''), {
-      name: dbUser.displayName || 'Test Recipient',
-      email: String(destination || ''),
-    });
+    const rendered = personalizeMessage(String(body || ''), sampleCtx);
     const result = await sendEmailMessage({
       integration,
       fromEmail: sender,
       toEmail: String(destination || ''),
-      subject: personalizeMessage(String(subject || 'ConnectFlow Test Email'), {
-        name: dbUser.displayName || 'Test Recipient',
-        email: String(destination || ''),
-      }),
+      subject: personalizeMessage(String(subject || 'ConnectFlow Test Email'), sampleCtx),
       htmlBody: rendered,
     });
     if (!result.success) {
@@ -1863,6 +1946,7 @@ app.post('/api/campaigns', requireAuth, async (req: AuthRequest, res) => {
       contactIds,
       scheduledAt,
       idempotencyKey,
+      skipRecentlyContactedDays,
     } = req.body;
 
     if (!name || !channel || !body) {
@@ -1914,9 +1998,11 @@ app.post('/api/campaigns', requireAuth, async (req: AuthRequest, res) => {
       .from(contacts)
       .where(and(eq(contacts.userId, dbUser.id), inArray(contacts.id, ids)));
 
+    const normalizedChannel: 'whatsapp' | 'email' = channel === 'email' ? 'email' : 'whatsapp';
+
     // Enforce strict per-channel opt-in and suppression list!
     const eligibleContacts = selectedContacts.filter((c) => {
-      if (channel === 'whatsapp') {
+      if (normalizedChannel === 'whatsapp') {
         return c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone);
       }
       return c.emailOptIn && !c.suppressedEmail && !c.emailUnsubscribedAt && Boolean(c.email);
@@ -1924,20 +2010,34 @@ app.post('/api/campaigns', requireAuth, async (req: AuthRequest, res) => {
 
     if (!eligibleContacts.length) {
       return res.status(400).json({
-        error: `None of the selected contacts are eligible or opted-in for ${channel === 'whatsapp' ? 'WhatsApp' : 'Email'}.`,
+        error: `None of the selected contacts are eligible or opted-in for ${normalizedChannel === 'whatsapp' ? 'WhatsApp' : 'Email'}.`,
       });
     }
 
-    if (eligibleContacts.length > dbUser.dailySendLimit) {
+    const { allowedContacts, skippedCooldownCount, cooldownDays } =
+      await filterByChannelCooldown(
+        dbUser.id,
+        normalizedChannel,
+        eligibleContacts,
+        skipRecentlyContactedDays
+      );
+
+    if (!allowedContacts.length) {
       return res.status(400).json({
-        error: `Recipient count (${eligibleContacts.length}) exceeds your configured daily limit (${dbUser.dailySendLimit}).`,
+        error: `All ${eligibleContacts.length} selected contact(s) were already messaged via ${normalizedChannel === 'whatsapp' ? 'WhatsApp' : 'Email'} within the last ${cooldownDays} day(s).`,
+      });
+    }
+
+    if (allowedContacts.length > dbUser.dailySendLimit) {
+      return res.status(400).json({
+        error: `Recipient count (${allowedContacts.length}) exceeds your configured daily limit (${dbUser.dailySendLimit}).`,
       });
     }
 
     const isScheduled = Boolean(scheduledAt && new Date(scheduledAt).getTime() > Date.now() + 5000);
     if (!isScheduled) {
       const todaySent = await getTodaySentCount(dbUser.id);
-      if (todaySent + eligibleContacts.length > dbUser.dailySendLimit) {
+      if (todaySent + allowedContacts.length > dbUser.dailySendLimit) {
         const remaining = Math.max(0, dbUser.dailySendLimit - todaySent);
         return res.status(400).json({
           error: `Daily quota exceeded (${todaySent} already sent today; ${remaining} remaining of ${dbUser.dailySendLimit}). Schedule for tomorrow or raise your daily limit in Settings.`,
@@ -1945,7 +2045,7 @@ app.post('/api/campaigns', requireAuth, async (req: AuthRequest, res) => {
       }
     }
     const executionMode =
-      channel === 'whatsapp'
+      normalizedChannel === 'whatsapp'
         ? integration?.whatsappConnected && integration.whatsappMode === 'live'
           ? 'live'
           : 'demo'
@@ -1958,33 +2058,42 @@ app.post('/api/campaigns', requireAuth, async (req: AuthRequest, res) => {
       .values({
         userId: dbUser.id,
         name: String(name).trim(),
-        channel: channel === 'email' ? 'email' : 'whatsapp',
+        channel: normalizedChannel,
         fromEmail:
-          channel === 'email'
+          normalizedChannel === 'email'
             ? String(fromEmail || integration?.emailFromAddress || dbUser.email).trim()
             : null,
-        subject: channel === 'email' ? String(subject || 'Update from ConnectFlow') : null,
+        subject: normalizedChannel === 'email' ? String(subject || 'Update from ConnectFlow') : null,
         body: String(body),
         templateId: templateId ? Number(templateId) : null,
         executionMode,
         status: isScheduled ? 'scheduled' : 'sending',
         scheduledAt: isScheduled ? new Date(scheduledAt) : null,
-        totalRecipients: eligibleContacts.length,
+        totalRecipients: allowedContacts.length,
         idempotencyKey: idempotencyKey ? String(idempotencyKey) : null,
       })
       .returning();
 
     await db.insert(campaignRecipients).values(
-      eligibleContacts.map((c) => ({
+      allowedContacts.map((c) => ({
         campaignId: created.id,
         contactId: c.id,
         contactName: c.name,
-        destination: channel === 'whatsapp' ? c.phone! : c.email!,
+        destination: normalizedChannel === 'whatsapp' ? c.phone! : c.email!,
         renderedBody: personalizeMessage(String(body), c),
         status: 'queued',
         isSimulated: executionMode === 'demo',
       }))
     );
+
+    if (skippedCooldownCount > 0) {
+      await db.insert(auditLogs).values({
+        userId: dbUser.id,
+        action: 'cooldown_applied',
+        channel: normalizedChannel,
+        details: `Excluded ${skippedCooldownCount} recently contacted recipient(s) (${cooldownDays}d frequency cap) from "${created.name}".`,
+      });
+    }
 
     const appBaseUrl = getAppBaseUrl(req);
     if (isScheduled) {
@@ -1992,7 +2101,7 @@ app.post('/api/campaigns', requireAuth, async (req: AuthRequest, res) => {
         userId: dbUser.id,
         action: 'campaign_scheduled',
         channel: created.channel,
-        details: `Scheduled "${created.name}" for ${eligibleContacts.length} recipients at ${new Date(scheduledAt).toLocaleString()}.`,
+        details: `Scheduled "${created.name}" for ${allowedContacts.length} recipients at ${new Date(scheduledAt).toLocaleString()}.`,
       });
       const delayMs = new Date(scheduledAt).getTime() - Date.now();
       if (delayMs > 0 && delayMs < 24 * 60 * 60 * 1000) {
@@ -2000,7 +2109,7 @@ app.post('/api/campaigns', requireAuth, async (req: AuthRequest, res) => {
           void executeCampaignById(created.id, appBaseUrl);
         }, delayMs);
       }
-      return res.status(201).json({ campaign: created });
+      return res.status(201).json({ campaign: created, skippedCooldownCount });
     }
 
     await executeCampaignById(created.id, appBaseUrl);
@@ -2010,7 +2119,7 @@ app.post('/api/campaigns', requireAuth, async (req: AuthRequest, res) => {
       .where(eq(campaigns.id, created.id))
       .limit(1);
 
-    res.status(201).json({ campaign: completed || created });
+    res.status(201).json({ campaign: completed || created, skippedCooldownCount });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to create campaign' });
   }
@@ -2029,6 +2138,7 @@ app.post('/api/campaigns/ab-split', requireAuth, async (req: AuthRequest, res) =
       splitPercent = 50,
       contactIds,
       scheduledAt,
+      skipRecentlyContactedDays,
     } = req.body;
 
     if (!name || !channel || !variantA?.body || !variantB?.body) {
@@ -2043,7 +2153,9 @@ app.post('/api/campaigns/ab-split', requireAuth, async (req: AuthRequest, res) =
       .where(eq(integrations.userId, dbUser.id))
       .limit(1);
 
-    if (channel === 'email' && !fromEmail && !integration?.emailFromAddress) {
+    const normalizedChannel: 'whatsapp' | 'email' = channel === 'email' ? 'email' : 'whatsapp';
+
+    if (normalizedChannel === 'email' && !fromEmail && !integration?.emailFromAddress) {
       return res.status(400).json({
         error: 'EMAIL_NOT_CONFIGURED',
         message: 'Connect a sender email address before sending an email campaign.',
@@ -2062,28 +2174,39 @@ app.post('/api/campaigns/ab-split', requireAuth, async (req: AuthRequest, res) =
       : [];
 
     const eligibleContacts = selectedContacts.filter((c) => {
-      if (channel === 'whatsapp') {
+      if (normalizedChannel === 'whatsapp') {
         return c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone);
       }
       return c.emailOptIn && !c.suppressedEmail && !c.emailUnsubscribedAt && Boolean(c.email);
     });
 
-    if (eligibleContacts.length < 2) {
+    const { allowedContacts, skippedCooldownCount, cooldownDays } =
+      await filterByChannelCooldown(
+        dbUser.id,
+        normalizedChannel,
+        eligibleContacts,
+        skipRecentlyContactedDays
+      );
+
+    if (allowedContacts.length < 2) {
       return res.status(400).json({
-        error: 'Select at least 2 opted-in recipients to run an A/B split campaign.',
+        error:
+          skippedCooldownCount > 0
+            ? `After applying the ${cooldownDays}-day cooldown cap, fewer than 2 opted-in recipients remain (${allowedContacts.length}).`
+            : 'Select at least 2 opted-in recipients to run an A/B split campaign.',
       });
     }
 
-    if (eligibleContacts.length > dbUser.dailySendLimit) {
+    if (allowedContacts.length > dbUser.dailySendLimit) {
       return res.status(400).json({
-        error: `Recipient count (${eligibleContacts.length}) exceeds your configured daily limit (${dbUser.dailySendLimit}).`,
+        error: `Recipient count (${allowedContacts.length}) exceeds your configured daily limit (${dbUser.dailySendLimit}).`,
       });
     }
 
     const isScheduled = Boolean(scheduledAt && new Date(scheduledAt).getTime() > Date.now() + 5000);
     if (!isScheduled) {
       const todaySent = await getTodaySentCount(dbUser.id);
-      if (todaySent + eligibleContacts.length > dbUser.dailySendLimit) {
+      if (todaySent + allowedContacts.length > dbUser.dailySendLimit) {
         const remaining = Math.max(0, dbUser.dailySendLimit - todaySent);
         return res.status(400).json({
           error: `Daily quota exceeded (${todaySent} already sent today; ${remaining} remaining of ${dbUser.dailySendLimit}). Schedule for tomorrow or raise your daily limit in Settings.`,
@@ -2092,7 +2215,7 @@ app.post('/api/campaigns/ab-split', requireAuth, async (req: AuthRequest, res) =
     }
 
     // Deterministic unbiased shuffle before splitting
-    const poolContacts = [...eligibleContacts];
+    const poolContacts = [...allowedContacts];
     for (let i = poolContacts.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [poolContacts[i], poolContacts[j]] = [poolContacts[j], poolContacts[i]];
@@ -2107,7 +2230,7 @@ app.post('/api/campaigns/ab-split', requireAuth, async (req: AuthRequest, res) =
     const groupB = poolContacts.slice(countA);
 
     const executionMode =
-      channel === 'whatsapp'
+      normalizedChannel === 'whatsapp'
         ? integration?.whatsappConnected && integration.whatsappMode === 'live'
           ? 'live'
           : 'demo'
@@ -2116,7 +2239,7 @@ app.post('/api/campaigns/ab-split', requireAuth, async (req: AuthRequest, res) =
           : 'demo';
 
     const resolvedFromEmail =
-      channel === 'email'
+      normalizedChannel === 'email'
         ? String(fromEmail || integration?.emailFromAddress || dbUser.email).trim()
         : null;
     const appBaseUrl = getAppBaseUrl(req);
@@ -2132,10 +2255,10 @@ app.post('/api/campaigns/ab-split', requireAuth, async (req: AuthRequest, res) =
         .values({
           userId: dbUser.id,
           name: `${String(name).trim()} · ${suffix}`,
-          channel: channel === 'email' ? 'email' : 'whatsapp',
+          channel: normalizedChannel,
           fromEmail: resolvedFromEmail,
           subject:
-            channel === 'email'
+            normalizedChannel === 'email'
               ? String(variantSubject || 'Update from ConnectFlow')
               : null,
           body: String(variantBody),
@@ -2151,7 +2274,7 @@ app.post('/api/campaigns/ab-split', requireAuth, async (req: AuthRequest, res) =
           campaignId: created.id,
           contactId: c.id,
           contactName: c.name,
-          destination: channel === 'whatsapp' ? c.phone! : c.email!,
+          destination: normalizedChannel === 'whatsapp' ? c.phone! : c.email!,
           renderedBody: personalizeMessage(String(variantBody), c),
           status: 'queued',
           isSimulated: executionMode === 'demo',
@@ -2185,11 +2308,11 @@ app.post('/api/campaigns/ab-split', requireAuth, async (req: AuthRequest, res) =
     await db.insert(auditLogs).values({
       userId: dbUser.id,
       action: 'ab_test_launched',
-      channel: channel === 'email' ? 'email' : 'whatsapp',
-      details: `Launched A/B split "${String(name).trim()}" (${groupA.length} A / ${groupB.length} B recipients).`,
+      channel: normalizedChannel,
+      details: `Launched A/B split "${String(name).trim()}" (${groupA.length} A / ${groupB.length} B recipients${skippedCooldownCount > 0 ? `, ${skippedCooldownCount} excluded by ${cooldownDays}d cooldown` : ''}).`,
     });
 
-    res.status(201).json({ variantA: campaignA, variantB: campaignB });
+    res.status(201).json({ variantA: campaignA, variantB: campaignB, skippedCooldownCount });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to launch A/B split campaign' });
   }
@@ -2502,6 +2625,42 @@ app.get('/api/audit-logs', requireAuth, async (req: AuthRequest, res) => {
     res.json({ logs: rows });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to fetch audit logs' });
+  }
+});
+
+// Compliance & Suppression List Summary
+app.get('/api/compliance/summary', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await resolveDbUser(req);
+    const allContacts = await db
+      .select()
+      .from(contacts)
+      .where(eq(contacts.userId, dbUser.id))
+      .orderBy(desc(contacts.createdAt));
+
+    const suppressedContacts = allContacts
+      .filter(
+        (c) => c.suppressedEmail || Boolean(c.emailUnsubscribedAt) || Boolean(c.whatsappOptOutAt)
+      )
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        phone: c.phone,
+        email: c.email,
+        suppressedEmail: c.suppressedEmail,
+        emailUnsubscribedAt: c.emailUnsubscribedAt,
+        whatsappOptOutAt: c.whatsappOptOutAt,
+      }));
+
+    res.json({
+      totalContacts: allContacts.length,
+      whatsappReady: allContacts.filter((c) => c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone)).length,
+      emailReady: allContacts.filter((c) => c.emailOptIn && !c.suppressedEmail && !c.emailUnsubscribedAt && Boolean(c.email)).length,
+      suppressedCount: suppressedContacts.length,
+      suppressedContacts,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Failed to load compliance summary' });
   }
 });
 

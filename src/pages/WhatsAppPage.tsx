@@ -23,7 +23,11 @@ import { Campaign, CampaignRecipient, Contact, ContactGroup, Template } from '..
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ToastContext';
 import { ConnectWhatsAppModal } from '../components/ConnectWhatsAppModal';
-import { analyzePersonalization, personalizeText } from '../lib/personalize';
+import {
+  analyzePersonalization,
+  extractOrderedMetaTemplateParams,
+  personalizeText,
+} from '../lib/personalize';
 
 function renderWhatsAppLine(line: string, lineKey: number): React.ReactNode[] {
   const tokenRegex = /(\*[^*\n]+\*|_[^_\n]+_|~[^~\n]+~|`[^`\n]+`)/g;
@@ -109,6 +113,7 @@ export const WhatsAppPage: React.FC = () => {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [previewIndex, setPreviewIndex] = useState(0);
+  const [skipCooldownDays, setSkipCooldownDays] = useState<0 | 3 | 7 | 14>(0);
 
   useEffect(() => {
     (async () => {
@@ -313,6 +318,16 @@ export const WhatsAppPage: React.FC = () => {
     return eligibleContacts.filter((c) => ids.has(c.id));
   }, [eligibleContacts, selectedContactIds, selectedGroupIds]);
 
+  const effectiveRecipients = useMemo(() => {
+    if (!skipCooldownDays) return recipientSet;
+    const cutoff = Date.now() - skipCooldownDays * 24 * 60 * 60 * 1000;
+    return recipientSet.filter(
+      (c) => !c.lastContactedAt || new Date(c.lastContactedAt).getTime() < cutoff
+    );
+  }, [recipientSet, skipCooldownDays]);
+
+  const coolingDownCount = recipientSet.length - effectiveRecipients.length;
+
   const activeBody = abMode && activeVariant === 'B' ? variantBBody : body;
   const setActiveBody = (updater: string | ((prev: string) => string)) => {
     if (abMode && activeVariant === 'B') {
@@ -337,6 +352,13 @@ export const WhatsAppPage: React.FC = () => {
     () => templates.find((t) => String(t.id) === selectedTemplateId),
     [templates, selectedTemplateId]
   );
+
+  const metaParamMappings = useMemo(() => {
+    if (selectedTemplate?.templateCategory !== 'whatsapp_approved') return [];
+    return extractOrderedMetaTemplateParams(activeBody, sampleContact, {
+      phone: '+15550192834',
+    });
+  }, [selectedTemplate, activeBody, sampleContact]);
 
   const toggleTagSelection = (tag: string) => {
     const matchingIds = eligibleContacts
@@ -383,15 +405,15 @@ export const WhatsAppPage: React.FC = () => {
   const todaySent = quota?.todaySent ?? 0;
   const remainingQuota = Math.max(0, dailyLimit - todaySent);
   const overQuota = scheduleEnabled
-    ? recipientSet.length > dailyLimit
-    : recipientSet.length > remainingQuota;
+    ? effectiveRecipients.length > dailyLimit
+    : effectiveRecipients.length > remainingQuota;
   const personalizationAudit = useMemo(
     () =>
       analyzePersonalization(
         abMode ? `${body}\n${variantBBody}` : body,
-        recipientSet
+        effectiveRecipients
       ),
-    [abMode, body, variantBBody, recipientSet]
+    [abMode, body, variantBBody, effectiveRecipients]
   );
   const isLive = integrations?.whatsappConnected && integrations.whatsappMode === 'live';
   const liveTemplateWarning =
@@ -427,7 +449,8 @@ export const WhatsAppPage: React.FC = () => {
     }
     setTestSending(true);
     try {
-      const res = await apiRequest<{ ok: boolean; simulated: boolean }>(
+      const sampleId = 'id' in sampleContact ? sampleContact.id : undefined;
+      const res = await apiRequest<{ ok: boolean; simulated: boolean; usedTemplate?: string | null }>(
         '/api/campaigns/test-send',
         {
           method: 'POST',
@@ -435,12 +458,14 @@ export const WhatsAppPage: React.FC = () => {
             channel: 'whatsapp',
             destination: testPhone.trim(),
             body: activeBody,
+            templateId: selectedTemplateId ? Number(selectedTemplateId) : null,
+            sampleContactId: sampleId,
           }),
         }
       );
       showToast(
         res.simulated ? 'Simulated Test Message Logged' : 'Test WhatsApp Message Sent',
-        `To ${testPhone.trim()}`,
+        `To ${testPhone.trim()}${res.usedTemplate ? ` via ${res.usedTemplate}` : ''}`,
         'success'
       );
     } catch (err: any) {
@@ -466,16 +491,24 @@ export const WhatsAppPage: React.FC = () => {
       );
       return;
     }
-    if (abMode && recipientSet.length < 2) {
+    if (abMode && effectiveRecipients.length < 2) {
       showToast(
         'Need at least 2 recipients',
-        'A/B split testing requires at least 2 opted-in contacts.',
+        coolingDownCount > 0
+          ? 'Adjust your frequency cap or add more opted-in contacts for A/B split testing.'
+          : 'A/B split testing requires at least 2 opted-in contacts.',
         'error'
       );
       return;
     }
-    if (recipientSet.length === 0) {
-      showToast('No opted-in recipients selected', 'Select at least one WhatsApp opted-in contact or group.', 'error');
+    if (effectiveRecipients.length === 0) {
+      showToast(
+        coolingDownCount > 0 ? 'All selected contacts are in cooldown' : 'No opted-in recipients selected',
+        coolingDownCount > 0
+          ? 'Lower the frequency cap or select additional opted-in contacts.'
+          : 'Select at least one WhatsApp opted-in contact or group.',
+        'error'
+      );
       return;
     }
     if (scheduleEnabled && !scheduledAt) {
@@ -486,37 +519,46 @@ export const WhatsAppPage: React.FC = () => {
   };
 
   const splitCountA =
-    recipientSet.length >= 2
+    effectiveRecipients.length >= 2
       ? Math.max(
           1,
-          Math.min(recipientSet.length - 1, Math.round((recipientSet.length * splitPercent) / 100))
+          Math.min(
+            effectiveRecipients.length - 1,
+            Math.round((effectiveRecipients.length * splitPercent) / 100)
+          )
         )
-      : recipientSet.length;
-  const splitCountB = Math.max(0, recipientSet.length - splitCountA);
+      : effectiveRecipients.length;
+  const splitCountB = Math.max(0, effectiveRecipients.length - splitCountA);
 
   const handleApproveAndSend = async () => {
     setSending(true);
     try {
       if (abMode) {
-        const res = await apiRequest<{ variantA: Campaign; variantB: Campaign }>(
-          '/api/campaigns/ab-split',
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              name: campaignName.trim(),
-              channel: 'whatsapp',
-              variantA: { body },
-              variantB: { body: variantBBody },
-              splitPercent,
-              contactIds: recipientSet.map((c) => c.id),
-              scheduledAt: scheduleEnabled ? new Date(scheduledAt).toISOString() : null,
-            }),
-          }
-        );
+        const res = await apiRequest<{
+          variantA: Campaign;
+          variantB: Campaign;
+          skippedCooldownCount?: number;
+        }>('/api/campaigns/ab-split', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: campaignName.trim(),
+            channel: 'whatsapp',
+            variantA: { body },
+            variantB: { body: variantBBody },
+            splitPercent,
+            contactIds: recipientSet.map((c) => c.id),
+            scheduledAt: scheduleEnabled ? new Date(scheduledAt).toISOString() : null,
+            skipRecentlyContactedDays: skipCooldownDays,
+          }),
+        });
         setConfirmOpen(false);
+        const cooldownNote =
+          res.skippedCooldownCount && res.skippedCooldownCount > 0
+            ? ` · ${res.skippedCooldownCount} skipped by cooldown`
+            : '';
         showToast(
           scheduleEnabled ? 'A/B split test scheduled' : 'A/B split test launched',
-          `${res.variantA.totalRecipients} in Variant A · ${res.variantB.totalRecipients} in Variant B`,
+          `${res.variantA.totalRecipients} in Variant A · ${res.variantB.totalRecipients} in Variant B${cooldownNote}`,
           'success'
         );
         void refreshProfile();
@@ -524,26 +566,34 @@ export const WhatsAppPage: React.FC = () => {
         return;
       }
 
-      const res = await apiRequest<{ campaign: Campaign }>('/api/campaigns', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: campaignName.trim(),
-          channel: 'whatsapp',
-          body,
-          templateId: selectedTemplateId ? Number(selectedTemplateId) : null,
-          contactIds: recipientSet.map((c) => c.id),
-          scheduledAt: scheduleEnabled ? new Date(scheduledAt).toISOString() : null,
-          idempotencyKey: `wa_${Date.now()}_${recipientSet.length}`,
-        }),
-      });
+      const res = await apiRequest<{ campaign: Campaign; skippedCooldownCount?: number }>(
+        '/api/campaigns',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: campaignName.trim(),
+            channel: 'whatsapp',
+            body,
+            templateId: selectedTemplateId ? Number(selectedTemplateId) : null,
+            contactIds: recipientSet.map((c) => c.id),
+            scheduledAt: scheduleEnabled ? new Date(scheduledAt).toISOString() : null,
+            skipRecentlyContactedDays: skipCooldownDays,
+            idempotencyKey: `wa_${Date.now()}_${recipientSet.length}`,
+          }),
+        }
+      );
       setConfirmOpen(false);
+      const cooldownNote =
+        res.skippedCooldownCount && res.skippedCooldownCount > 0
+          ? ` (${res.skippedCooldownCount} skipped by cooldown)`
+          : '';
       showToast(
         scheduleEnabled
           ? 'WhatsApp campaign scheduled'
           : res.campaign.executionMode === 'demo'
             ? 'Demo WhatsApp campaign completed'
             : 'WhatsApp campaign dispatched',
-        `${res.campaign.totalRecipients} recipient(s) processed`,
+        `${res.campaign.totalRecipients} recipient(s) processed${cooldownNote}`,
         'success'
       );
       void refreshProfile();
@@ -796,20 +846,29 @@ export const WhatsAppPage: React.FC = () => {
             </div>
 
             {selectedTemplate?.templateCategory === 'whatsapp_approved' && (
-              <div className="px-3.5 py-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 text-emerald-900">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>
-                    Meta Approved Template:{' '}
-                    <strong className="font-mono">
-                      {selectedTemplate.metaTemplateName || selectedTemplate.name}
-                    </strong>{' '}
-                    · {selectedTemplate.metaLanguage || 'en_US'}
+              <div className="px-3.5 py-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200 space-y-1.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-emerald-900">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>
+                      Meta Approved Template:{' '}
+                      <strong className="font-mono">
+                        {selectedTemplate.metaTemplateName || selectedTemplate.name}
+                      </strong>{' '}
+                      · {selectedTemplate.metaLanguage || 'en_US'}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono text-emerald-700">
+                    Ordered API payload
                   </span>
                 </div>
-                <span className="text-[11px] font-mono text-emerald-700">
-                  Dispatched via template payload
-                </span>
+                {metaParamMappings.length > 0 && (
+                  <p className="text-[11px] font-mono text-emerald-800/90 tabular-nums">
+                    {metaParamMappings
+                      .map((m) => `{{${m.position}}} = "${m.value}"`)
+                      .join(' · ')}
+                  </p>
+                )}
               </div>
             )}
 
@@ -995,7 +1054,7 @@ export const WhatsAppPage: React.FC = () => {
               personalizationAudit.unknownTokens.length > 0 ||
               liveTemplateWarning ||
               recipientSet.length > 0) && (
-              <div className="p-3 rounded-lg bg-[#F8FAFC] border border-slate-200 space-y-1.5 text-xs">
+              <div className="p-3 rounded-lg bg-[#F8FAFC] border border-slate-200 space-y-2 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span
                     className={`font-medium tabular-nums ${
@@ -1004,18 +1063,39 @@ export const WhatsAppPage: React.FC = () => {
                   >
                     {overQuota
                       ? scheduleEnabled
-                        ? `Exceeds per-campaign limit (${recipientSet.length} / ${dailyLimit})`
-                        : `Exceeds remaining daily quota (${recipientSet.length} selected · ${remainingQuota} of ${dailyLimit} remaining today)`
+                        ? `Exceeds per-campaign limit (${effectiveRecipients.length} / ${dailyLimit})`
+                        : `Exceeds remaining daily quota (${effectiveRecipients.length} selected · ${remainingQuota} of ${dailyLimit} remaining today)`
                       : scheduleEnabled
-                        ? `Scheduled send · ${recipientSet.length} recipient(s) queued`
-                        : `Daily quota remaining: ${Math.max(0, remainingQuota - recipientSet.length).toLocaleString()} after send (${todaySent} sent today)`}
+                        ? `Scheduled send · ${effectiveRecipients.length} recipient(s) queued`
+                        : `Daily quota remaining: ${Math.max(0, remainingQuota - effectiveRecipients.length).toLocaleString()} after send (${todaySent} sent today)`}
                   </span>
-                  {personalizationAudit.missingCount > 0 && (
-                    <span className="text-amber-700 font-medium tabular-nums">
-                      {personalizationAudit.missingCount} missing field(s) — fallback used
-                    </span>
-                  )}
+                  <div className="flex items-center gap-2">
+                    <label className="text-[11px] text-slate-500 whitespace-nowrap">
+                      Frequency cap:
+                    </label>
+                    <select
+                      value={skipCooldownDays}
+                      onChange={(e) => setSkipCooldownDays(Number(e.target.value) as 0 | 3 | 7 | 14)}
+                      aria-label="WhatsApp dispatch cooldown window"
+                      className="px-2 py-1 text-[11px] font-mono border border-slate-200 rounded bg-white text-slate-700"
+                    >
+                      <option value={0}>None</option>
+                      <option value={3}>Skip messaged in 3d</option>
+                      <option value={7}>Skip messaged in 7d</option>
+                      <option value={14}>Skip messaged in 14d</option>
+                    </select>
+                  </div>
                 </div>
+                {coolingDownCount > 0 && (
+                  <p className="text-[11px] font-mono text-slate-600 tabular-nums">
+                    Frequency cap active: {coolingDownCount} recently contacted recipient(s) will be excluded ({effectiveRecipients.length} sending).
+                  </p>
+                )}
+                {personalizationAudit.missingCount > 0 && (
+                  <p className="text-amber-700 font-medium tabular-nums">
+                    {personalizationAudit.missingCount} recipient(s) missing a variable field — fallback used
+                  </p>
+                )}
                 {personalizationAudit.unknownTokens.length > 0 && (
                   <p className="text-amber-700 font-medium">
                     Unsupported variable(s):{' '}
@@ -1062,7 +1142,7 @@ export const WhatsAppPage: React.FC = () => {
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-50 transition-colors whitespace-nowrap"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>Review &amp; Send ({recipientSet.length})</span>
+                <span>Review &amp; Send ({effectiveRecipients.length})</span>
               </button>
             </div>
           </div>
@@ -1166,11 +1246,16 @@ export const WhatsAppPage: React.FC = () => {
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-            <div className="flex items-center gap-2">
-              <TestTube className="w-4 h-4 text-emerald-600" />
-              <h3 className="font-display text-sm font-semibold text-slate-900">
-                Send Test
-              </h3>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <TestTube className="w-4 h-4 text-emerald-600" />
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  Send Test
+                </h3>
+              </div>
+              <span className="text-[11px] text-slate-500 truncate max-w-[160px]">
+                As: {sampleContact.name}
+              </span>
             </div>
             <div className="flex gap-2">
               <input
@@ -1220,7 +1305,8 @@ export const WhatsAppPage: React.FC = () => {
                 <div className="flex justify-between py-1.5 border-b border-slate-100">
                   <span className="text-slate-500">Total Opted-In Recipients</span>
                   <span className="font-mono font-semibold text-emerald-700 tabular-nums">
-                    {recipientSet.length}
+                    {effectiveRecipients.length}
+                    {coolingDownCount > 0 ? ` (${coolingDownCount} cooldown skipped)` : ''}
                   </span>
                 </div>
                 {abMode && (

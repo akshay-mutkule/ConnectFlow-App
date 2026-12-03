@@ -78,6 +78,7 @@ export const EmailPage: React.FC = () => {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [previewIndex, setPreviewIndex] = useState(0);
+  const [skipCooldownDays, setSkipCooldownDays] = useState<0 | 3 | 7 | 14>(0);
 
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
   const visualRef = useRef<HTMLDivElement | null>(null);
@@ -346,6 +347,16 @@ export const EmailPage: React.FC = () => {
     return eligibleContacts.filter((c) => ids.has(c.id));
   }, [eligibleContacts, selectedContactIds, selectedGroupIds]);
 
+  const effectiveRecipients = useMemo(() => {
+    if (!skipCooldownDays) return recipientSet;
+    const cutoff = Date.now() - skipCooldownDays * 24 * 60 * 60 * 1000;
+    return recipientSet.filter(
+      (c) => !c.lastContactedAt || new Date(c.lastContactedAt).getTime() < cutoff
+    );
+  }, [recipientSet, skipCooldownDays]);
+
+  const coolingDownCount = recipientSet.length - effectiveRecipients.length;
+
   const activePreviewIdx =
     recipientSet.length > 0 ? Math.min(previewIndex, recipientSet.length - 1) : 0;
 
@@ -432,15 +443,15 @@ export const EmailPage: React.FC = () => {
   const todaySent = quota?.todaySent ?? 0;
   const remainingQuota = Math.max(0, dailyLimit - todaySent);
   const overQuota = scheduleEnabled
-    ? recipientSet.length > dailyLimit
-    : recipientSet.length > remainingQuota;
+    ? effectiveRecipients.length > dailyLimit
+    : effectiveRecipients.length > remainingQuota;
   const personalizationAudit = useMemo(
     () =>
       analyzePersonalization(
         abMode ? `${subject} ${body} ${variantBSubject} ${variantBBody}` : `${subject} ${body}`,
-        recipientSet
+        effectiveRecipients
       ),
-    [abMode, subject, body, variantBSubject, variantBBody, recipientSet]
+    [abMode, subject, body, variantBSubject, variantBBody, effectiveRecipients]
   );
   const contentAudit = useMemo(
     () => analyzeEmailContent(activeSubject, activeBody),
@@ -499,6 +510,7 @@ export const EmailPage: React.FC = () => {
     }
     setTestSending(true);
     try {
+      const sampleId = 'id' in sampleContact ? sampleContact.id : undefined;
       const res = await apiRequest<{ ok: boolean; simulated: boolean }>(
         '/api/campaigns/test-send',
         {
@@ -509,6 +521,7 @@ export const EmailPage: React.FC = () => {
             destination: testEmail.trim(),
             subject: activeSubject,
             body: activeBody,
+            sampleContactId: sampleId,
           }),
         }
       );
@@ -546,16 +559,24 @@ export const EmailPage: React.FC = () => {
       showToast('Variant B incomplete', 'Provide subject and body for Variant B.', 'error');
       return;
     }
-    if (abMode && recipientSet.length < 2) {
+    if (abMode && effectiveRecipients.length < 2) {
       showToast(
         'Need at least 2 recipients',
-        'A/B split testing requires at least 2 opted-in recipients.',
+        coolingDownCount > 0
+          ? 'Lower your frequency cap or add more opted-in recipients for A/B testing.'
+          : 'A/B split testing requires at least 2 opted-in recipients.',
         'error'
       );
       return;
     }
-    if (recipientSet.length === 0) {
-      showToast('No opted-in recipients selected', 'Select at least one Email opted-in contact or group.', 'error');
+    if (effectiveRecipients.length === 0) {
+      showToast(
+        coolingDownCount > 0 ? 'All selected contacts are in cooldown' : 'No opted-in recipients selected',
+        coolingDownCount > 0
+          ? 'Lower your frequency cap or select additional opted-in contacts.'
+          : 'Select at least one Email opted-in contact or group.',
+        'error'
+      );
       return;
     }
     if (scheduleEnabled && !scheduledAt) {
@@ -566,38 +587,47 @@ export const EmailPage: React.FC = () => {
   };
 
   const splitCountA =
-    recipientSet.length >= 2
+    effectiveRecipients.length >= 2
       ? Math.max(
           1,
-          Math.min(recipientSet.length - 1, Math.round((recipientSet.length * splitPercent) / 100))
+          Math.min(
+            effectiveRecipients.length - 1,
+            Math.round((effectiveRecipients.length * splitPercent) / 100)
+          )
         )
-      : recipientSet.length;
-  const splitCountB = Math.max(0, recipientSet.length - splitCountA);
+      : effectiveRecipients.length;
+  const splitCountB = Math.max(0, effectiveRecipients.length - splitCountA);
 
   const handleApproveAndSend = async () => {
     setSending(true);
     try {
       if (abMode) {
-        const res = await apiRequest<{ variantA: Campaign; variantB: Campaign }>(
-          '/api/campaigns/ab-split',
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              name: campaignName.trim(),
-              channel: 'email',
-              fromEmail: fromEmail.trim(),
-              variantA: { subject, body },
-              variantB: { subject: variantBSubject, body: variantBBody },
-              splitPercent,
-              contactIds: recipientSet.map((c) => c.id),
-              scheduledAt: scheduleEnabled ? new Date(scheduledAt).toISOString() : null,
-            }),
-          }
-        );
+        const res = await apiRequest<{
+          variantA: Campaign;
+          variantB: Campaign;
+          skippedCooldownCount?: number;
+        }>('/api/campaigns/ab-split', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: campaignName.trim(),
+            channel: 'email',
+            fromEmail: fromEmail.trim(),
+            variantA: { subject, body },
+            variantB: { subject: variantBSubject, body: variantBBody },
+            splitPercent,
+            contactIds: recipientSet.map((c) => c.id),
+            scheduledAt: scheduleEnabled ? new Date(scheduledAt).toISOString() : null,
+            skipRecentlyContactedDays: skipCooldownDays,
+          }),
+        });
         setConfirmOpen(false);
+        const cooldownNote =
+          res.skippedCooldownCount && res.skippedCooldownCount > 0
+            ? ` · ${res.skippedCooldownCount} skipped by cooldown`
+            : '';
         showToast(
           scheduleEnabled ? 'Email A/B test scheduled' : 'Email A/B split test launched',
-          `${res.variantA.totalRecipients} in Variant A · ${res.variantB.totalRecipients} in Variant B`,
+          `${res.variantA.totalRecipients} in Variant A · ${res.variantB.totalRecipients} in Variant B${cooldownNote}`,
           'success'
         );
         void refreshProfile();
@@ -605,28 +635,36 @@ export const EmailPage: React.FC = () => {
         return;
       }
 
-      const res = await apiRequest<{ campaign: Campaign }>('/api/campaigns', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: campaignName.trim(),
-          channel: 'email',
-          fromEmail: fromEmail.trim(),
-          subject,
-          body,
-          templateId: selectedTemplateId ? Number(selectedTemplateId) : null,
-          contactIds: recipientSet.map((c) => c.id),
-          scheduledAt: scheduleEnabled ? new Date(scheduledAt).toISOString() : null,
-          idempotencyKey: `email_${Date.now()}_${recipientSet.length}`,
-        }),
-      });
+      const res = await apiRequest<{ campaign: Campaign; skippedCooldownCount?: number }>(
+        '/api/campaigns',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: campaignName.trim(),
+            channel: 'email',
+            fromEmail: fromEmail.trim(),
+            subject,
+            body,
+            templateId: selectedTemplateId ? Number(selectedTemplateId) : null,
+            contactIds: recipientSet.map((c) => c.id),
+            scheduledAt: scheduleEnabled ? new Date(scheduledAt).toISOString() : null,
+            skipRecentlyContactedDays: skipCooldownDays,
+            idempotencyKey: `email_${Date.now()}_${recipientSet.length}`,
+          }),
+        }
+      );
       setConfirmOpen(false);
+      const cooldownNote =
+        res.skippedCooldownCount && res.skippedCooldownCount > 0
+          ? ` (${res.skippedCooldownCount} skipped by cooldown)`
+          : '';
       showToast(
         scheduleEnabled
           ? 'Email campaign scheduled'
           : res.campaign.executionMode === 'demo'
             ? 'Demo Email campaign completed'
             : 'Email campaign dispatched',
-        `${res.campaign.totalRecipients} recipient(s) processed`,
+        `${res.campaign.totalRecipients} recipient(s) processed${cooldownNote}`,
         'success'
       );
       void refreshProfile();
@@ -1133,7 +1171,7 @@ export const EmailPage: React.FC = () => {
               contentAudit.subjectHint ||
               contentAudit.insecureLinks > 0 ||
               recipientSet.length > 0) && (
-              <div className="p-3 rounded-lg bg-[#F8FAFC] border border-slate-200 space-y-1.5 text-xs">
+              <div className="p-3 rounded-lg bg-[#F8FAFC] border border-slate-200 space-y-2 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span
                     className={`font-medium tabular-nums ${
@@ -1142,16 +1180,39 @@ export const EmailPage: React.FC = () => {
                   >
                     {overQuota
                       ? scheduleEnabled
-                        ? `Exceeds per-campaign limit (${recipientSet.length} / ${dailyLimit})`
-                        : `Exceeds remaining daily quota (${recipientSet.length} selected · ${remainingQuota} of ${dailyLimit} remaining today)`
+                        ? `Exceeds per-campaign limit (${effectiveRecipients.length} / ${dailyLimit})`
+                        : `Exceeds remaining daily quota (${effectiveRecipients.length} selected · ${remainingQuota} of ${dailyLimit} remaining today)`
                       : scheduleEnabled
-                        ? `Scheduled send · ${recipientSet.length} recipient(s) queued`
-                        : `Daily quota remaining: ${Math.max(0, remainingQuota - recipientSet.length).toLocaleString()} after send (${todaySent} sent today)`}
+                        ? `Scheduled send · ${effectiveRecipients.length} recipient(s) queued`
+                        : `Daily quota remaining: ${Math.max(0, remainingQuota - effectiveRecipients.length).toLocaleString()} after send (${todaySent} sent today)`}
                   </span>
-                  <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  <div className="flex items-center gap-2">
+                    <label className="text-[11px] text-slate-500 whitespace-nowrap">
+                      Frequency cap:
+                    </label>
+                    <select
+                      value={skipCooldownDays}
+                      onChange={(e) => setSkipCooldownDays(Number(e.target.value) as 0 | 3 | 7 | 14)}
+                      aria-label="Email dispatch cooldown window"
+                      className="px-2 py-1 text-[11px] font-mono border border-slate-200 rounded bg-white text-slate-700"
+                    >
+                      <option value={0}>None</option>
+                      <option value={3}>Skip messaged in 3d</option>
+                      <option value={7}>Skip messaged in 7d</option>
+                      <option value={14}>Skip messaged in 14d</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 font-mono tabular-nums">
+                  <span>
                     Subject {contentAudit.subjectLength}c · {contentAudit.textChars} body chars
                     {contentAudit.linkCount > 0 ? ` · ${contentAudit.linkCount} link(s)` : ''}
                   </span>
+                  {coolingDownCount > 0 && (
+                    <span className="text-slate-600">
+                      {coolingDownCount} in cooldown excluded ({effectiveRecipients.length} sending)
+                    </span>
+                  )}
                 </div>
                 {personalizationAudit.missingCount > 0 && (
                   <p className="text-amber-700 font-medium tabular-nums">
@@ -1211,7 +1272,7 @@ export const EmailPage: React.FC = () => {
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>Send Email ({recipientSet.length})</span>
+                <span>Send Email ({effectiveRecipients.length})</span>
               </button>
             </div>
           </div>
@@ -1335,11 +1396,16 @@ export const EmailPage: React.FC = () => {
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-            <div className="flex items-center gap-2">
-              <TestTube className="w-4 h-4 text-blue-600" />
-              <h3 className="font-display text-sm font-semibold text-slate-900">
-                Send Test
-              </h3>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <TestTube className="w-4 h-4 text-blue-600" />
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  Send Test
+                </h3>
+              </div>
+              <span className="text-[11px] text-slate-500 truncate max-w-[160px]">
+                As: {sampleContact.name}
+              </span>
             </div>
             <div className="flex gap-2">
               <input
@@ -1393,7 +1459,8 @@ export const EmailPage: React.FC = () => {
                 <div className="flex justify-between py-1.5 border-b border-slate-100">
                   <span className="text-slate-500">Eligible Recipients</span>
                   <span className="font-mono font-semibold text-blue-600 tabular-nums">
-                    {recipientSet.length}
+                    {effectiveRecipients.length}
+                    {coolingDownCount > 0 ? ` (${coolingDownCount} cooldown skipped)` : ''}
                   </span>
                 </div>
                 {abMode && (

@@ -183,6 +183,16 @@ export const CampaignsPage: React.FC = () => {
     };
   }, [campaigns]);
 
+  const scheduledQueue = useMemo(() => {
+    return campaigns
+      .filter((c) => c.status === 'scheduled' || c.status === 'paused')
+      .sort((a, b) => {
+        const ta = a.scheduledAt ? new Date(a.scheduledAt).getTime() : Number.MAX_SAFE_INTEGER;
+        const tb = b.scheduledAt ? new Date(b.scheduledAt).getTime() : Number.MAX_SAFE_INTEGER;
+        return ta - tb;
+      });
+  }, [campaigns]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return campaigns.filter((c) => {
@@ -572,6 +582,67 @@ export const CampaignsPage: React.FC = () => {
                 {summary.channelStats.emBounced} bounced · {summary.channelStats.emIssues} issues
               </p>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Scheduled Queue Strip */}
+      {scheduledQueue.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-4 py-2.5 bg-[#F8FAFC] border-b border-slate-200 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+              <CalendarClock className="w-3.5 h-3.5 text-blue-600" />
+              <span>Upcoming Dispatch Queue</span>
+            </div>
+            <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+              {scheduledQueue.length} queued
+            </span>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {scheduledQueue.slice(0, 3).map((qItem) => (
+              <div
+                key={qItem.id}
+                className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0 flex items-center gap-2.5">
+                  <span
+                    className={`font-mono font-semibold uppercase text-[10px] ${
+                      qItem.channel === 'whatsapp' ? 'text-emerald-700' : 'text-blue-600'
+                    }`}
+                  >
+                    {qItem.channel === 'whatsapp' ? 'WA' : 'EMAIL'}
+                  </span>
+                  <span className="font-medium text-slate-900 truncate">{qItem.name}</span>
+                  <span className="text-slate-400 font-mono tabular-nums">
+                    {qItem.totalRecipients} rec
+                  </span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="font-mono text-slate-600 tabular-nums">
+                    {qItem.status === 'paused' ? 'Paused · ' : ''}
+                    {formatScheduleEta(qItem.scheduledAt)}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openEditScheduleModal(qItem)}
+                      className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50"
+                    >
+                      Reschedule
+                    </button>
+                    {qItem.status === 'scheduled' && (
+                      <button
+                        type="button"
+                        onClick={() => handleStatusChange(qItem, 'run_now')}
+                        className="px-2 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100"
+                      >
+                        Run Now
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}

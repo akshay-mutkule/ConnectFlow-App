@@ -72,6 +72,8 @@ export const ContactsPage: React.FC = () => {
   const [newGroupDesc, setNewGroupDesc] = useState('');
 
   // Import State
+  const [importTab, setImportTab] = useState<'file' | 'paste'>('file');
+  const [pasteText, setPasteText] = useState('');
   const [importRows, setImportRows] = useState<
     { name: string; phone: string; email: string; tags: string }[]
   >([]);
@@ -431,6 +433,65 @@ export const ContactsPage: React.FC = () => {
     }
   };
 
+  const handleRemoveTag = async (c: Contact, tagToRemove: string) => {
+    try {
+      const nextTags = c.tags.filter((t) => t !== tagToRemove);
+      const res = await apiRequest<{ contact: Contact }>(`/api/contacts/${c.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ tags: nextTags }),
+      });
+      setContacts((prev) => prev.map((item) => (item.id === c.id ? res.contact : item)));
+      if (inspectedContact?.id === c.id) setInspectedContact(res.contact);
+      showToast('Tag removed', `#${tagToRemove} removed from ${c.name}`, 'info');
+    } catch (err: any) {
+      showToast('Failed to remove tag', err.message, 'error');
+    }
+  };
+
+  const handleParsePastedRows = (raw: string) => {
+    setPasteText(raw);
+    setImportSource('csv');
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (!lines.length) {
+      setImportRows([]);
+      return;
+    }
+    const parsed = lines
+      .map((line, index) => {
+        const delimiter = line.includes('\t') ? '\t' : line.includes(';') ? ';' : ',';
+        const cols = line.split(delimiter).map((v) => v.trim().replace(/^["']|["']$/g, ''));
+        if (
+          index === 0 &&
+          /^(name|full\s*name)$/i.test(cols[0] || '') &&
+          cols.slice(1).some((c) => /phone|email|mobile/i.test(c))
+        ) {
+          return null;
+        }
+        const name = cols[0] || '';
+        let phone = '';
+        let email = '';
+        let tags = '';
+        for (let i = 1; i < cols.length; i++) {
+          const val = cols[i] || '';
+          if (!val) continue;
+          if (!email && val.includes('@')) {
+            email = val;
+          } else if (!phone && /^[\d+\s().-]{7,}$/.test(val)) {
+            phone = val;
+          } else {
+            tags = tags ? `${tags}, ${val}` : val;
+          }
+        }
+        if (!name || (!phone && !email)) return null;
+        return { name, phone, email, tags };
+      })
+      .filter((r): r is { name: string; phone: string; email: string; tags: string } => Boolean(r));
+    setImportRows(parsed);
+  };
+
   const toggleSelect = (id: number) => {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
@@ -769,6 +830,8 @@ export const ContactsPage: React.FC = () => {
           <button
             type="button"
             onClick={() => {
+              setImportTab('file');
+              setPasteText('');
               setImportRows([]);
               setImportModalOpen(true);
             }}
@@ -1339,11 +1402,30 @@ export const ContactsPage: React.FC = () => {
                       .join(', ') || 'Unassigned'}
                   </span>
                 </div>
-                <div className="flex justify-between py-2 border-b border-slate-100">
-                  <span className="text-xs text-slate-500">Tags</span>
-                  <span className="text-xs text-slate-700">
-                    {inspectedContact.tags.length > 0 ? inspectedContact.tags.join(' · ') : 'None'}
-                  </span>
+                <div className="flex justify-between items-start gap-3 py-2 border-b border-slate-100">
+                  <span className="text-xs text-slate-500 pt-0.5">Tags</span>
+                  <div className="flex flex-wrap justify-end gap-1.5">
+                    {inspectedContact.tags.length > 0 ? (
+                      inspectedContact.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-[#F8FAFC] border border-slate-200 rounded text-slate-700"
+                        >
+                          <span>#{tag}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveTag(inspectedContact, tag)}
+                            aria-label={`Remove tag ${tag}`}
+                            className="text-slate-400 hover:text-red-600"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-xs text-slate-500">None</span>
+                    )}
+                  </div>
                 </div>
                 <div className="flex justify-between py-2 border-b border-slate-100">
                   <span className="text-xs text-slate-500">Messages Sent</span>
@@ -1396,7 +1478,11 @@ export const ContactsPage: React.FC = () => {
                     <p className="text-sm font-medium text-slate-900">Email Marketing</p>
                     <p className="text-xs text-slate-500">
                       {inspectedContact.suppressedEmail
-                        ? 'Unsubscribed / Suppressed'
+                        ? `Suppressed${
+                            inspectedContact.emailUnsubscribedAt
+                              ? ` (${new Date(inspectedContact.emailUnsubscribedAt).toLocaleDateString()})`
+                              : ''
+                          }`
                         : inspectedContact.emailOptIn
                           ? 'Active opt-in permission'
                           : 'Not opted in'}
@@ -1693,10 +1779,34 @@ export const ContactsPage: React.FC = () => {
                 </p>
               </div>
 
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-medium text-slate-700">
-                  Upload .csv, .xlsx, or .xls file
-                </label>
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex p-0.5 bg-[#F8FAFC] border border-slate-200 rounded-md text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImportTab('file');
+                      setImportRows([]);
+                    }}
+                    className={`px-3 py-1 rounded transition-colors ${
+                      importTab === 'file' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Upload File
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImportTab('paste');
+                      handleParsePastedRows(pasteText);
+                    }}
+                    className={`px-3 py-1 rounded transition-colors ${
+                      importTab === 'paste' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Quick Paste
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={downloadSampleCsv}
@@ -1706,12 +1816,28 @@ export const ContactsPage: React.FC = () => {
                   <span>Download sample CSV</span>
                 </button>
               </div>
-              <input
-                type="file"
-                accept=".csv,.xlsx,.xls"
-                onChange={handleFileParse}
-                className="block w-full text-sm text-slate-600 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border file:border-slate-200 file:text-xs file:font-medium file:bg-slate-50 file:text-slate-700 hover:file:bg-slate-100"
-              />
+
+              {importTab === 'file' ? (
+                <input
+                  type="file"
+                  accept=".csv,.xlsx,.xls"
+                  onChange={handleFileParse}
+                  className="block w-full text-sm text-slate-600 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border file:border-slate-200 file:text-xs file:font-medium file:bg-slate-50 file:text-slate-700 hover:file:bg-slate-100"
+                />
+              ) : (
+                <div className="space-y-1.5">
+                  <textarea
+                    rows={4}
+                    value={pasteText}
+                    onChange={(e) => handleParsePastedRows(e.target.value)}
+                    placeholder={`Alex Rivera, +15550192834, alex@company.com, vip\nMaya Lin, +15550148821, maya@company.com, newsletter`}
+                    className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500"
+                  />
+                  <p className="text-[11px] text-slate-500">
+                    Paste rows separated by commas, tabs, or semicolons: Name, Phone/Email, Tags
+                  </p>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">

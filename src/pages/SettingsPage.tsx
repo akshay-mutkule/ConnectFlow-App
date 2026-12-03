@@ -13,6 +13,7 @@ import {
   Search,
   Download,
   Webhook,
+  UserCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
@@ -31,6 +32,16 @@ interface RecentRecipientOption {
   status: string;
   providerMessageId: string | null;
   updatedAt: string;
+}
+
+interface SuppressedContactItem {
+  id: number;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  suppressedEmail: boolean;
+  emailUnsubscribedAt: string | null;
+  whatsappOptOutAt: string | null;
 }
 
 export const SettingsPage: React.FC = () => {
@@ -53,6 +64,8 @@ export const SettingsPage: React.FC = () => {
   const [simulatingEvent, setSimulatingEvent] = useState<string | null>(null);
   const [auditSearch, setAuditSearch] = useState('');
   const [auditChannelFilter, setAuditChannelFilter] = useState<'all' | 'whatsapp' | 'email' | 'system'>('all');
+  const [suppressedContacts, setSuppressedContacts] = useState<SuppressedContactItem[]>([]);
+  const [restoringContactId, setRestoringContactId] = useState<number | null>(null);
   const [testingChannel, setTestingChannel] = useState<'whatsapp' | 'email' | null>(null);
   const [testResults, setTestResults] = useState<{
     whatsapp?: { ok: boolean; mode: string; message: string };
@@ -71,12 +84,14 @@ export const SettingsPage: React.FC = () => {
 
   const loadSettingsTelemetry = async () => {
     try {
-      const [logsRes, recRes] = await Promise.all([
+      const [logsRes, recRes, compRes] = await Promise.all([
         apiRequest<{ logs: AuditLog[] }>('/api/audit-logs'),
         apiRequest<{ recipients: RecentRecipientOption[] }>('/api/recipients/recent'),
+        apiRequest<{ suppressedContacts: SuppressedContactItem[] }>('/api/compliance/summary'),
       ]);
       setAuditLogs(logsRes.logs);
       setRecentRecipients(recRes.recipients);
+      setSuppressedContacts(compRes.suppressedContacts || []);
       if (recRes.recipients.length > 0 && !simRecipientId) {
         setSimRecipientId(String(recRes.recipients[0].id));
       }
@@ -221,6 +236,33 @@ export const SettingsPage: React.FC = () => {
       return true;
     });
   }, [auditLogs, auditSearch, auditChannelFilter]);
+
+  const handleRestoreSuppression = async (
+    item: SuppressedContactItem,
+    channel: 'email' | 'whatsapp'
+  ) => {
+    setRestoringContactId(item.id);
+    try {
+      await apiRequest(`/api/contacts/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(
+          channel === 'email'
+            ? { emailOptIn: true, suppressedEmail: false }
+            : { whatsappOptIn: true }
+        ),
+      });
+      await loadSettingsTelemetry();
+      showToast(
+        `${channel === 'email' ? 'Email' : 'WhatsApp'} consent restored`,
+        item.name,
+        'success'
+      );
+    } catch (err: any) {
+      showToast('Restore failed', err.message, 'error');
+    } finally {
+      setRestoringContactId(null);
+    }
+  };
 
   const handleExportAuditCsv = () => {
     if (!filteredAuditLogs.length) return;
@@ -646,6 +688,69 @@ export const SettingsPage: React.FC = () => {
                   </div>
                 )}
               </>
+            )}
+          </div>
+          {/* Suppression & Opt-Out Compliance List */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <UserCheck className="w-4 h-4 text-slate-500 shrink-0" />
+                <h2 className="font-display text-sm font-semibold text-slate-900">
+                  Suppression &amp; Opt-Outs
+                </h2>
+              </div>
+              <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                {suppressedContacts.length} contact(s)
+              </span>
+            </div>
+
+            {suppressedContacts.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No suppressed emails or WhatsApp STOP opt-outs recorded. Unsubscribes and hard bounces appear here automatically.
+              </p>
+            ) : (
+              <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                {suppressedContacts.map((sc) => (
+                  <div
+                    key={sc.id}
+                    className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-slate-900 truncate">{sc.name}</p>
+                      <p className="text-[11px] font-mono text-slate-500 truncate">
+                        {[
+                          sc.suppressedEmail || sc.emailUnsubscribedAt ? sc.email : null,
+                          sc.whatsappOptOutAt ? sc.phone : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {(sc.suppressedEmail || sc.emailUnsubscribedAt) && (
+                        <button
+                          type="button"
+                          disabled={restoringContactId === sc.id}
+                          onClick={() => handleRestoreSuppression(sc, 'email')}
+                          className="px-2 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          Restore Email
+                        </button>
+                      )}
+                      {sc.whatsappOptOutAt && (
+                        <button
+                          type="button"
+                          disabled={restoringContactId === sc.id}
+                          onClick={() => handleRestoreSuppression(sc, 'whatsapp')}
+                          className="px-2 py-1 text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          Restore WA
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </div>

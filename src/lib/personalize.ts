@@ -36,6 +36,52 @@ export function personalizeText(
   });
 }
 
+export interface MetaTemplateParamItem {
+  position: number;
+  rawToken: string;
+  key: 'name' | 'first_name' | 'phone' | 'email';
+  value: string;
+}
+
+export function extractOrderedMetaTemplateParams(
+  templateBody: string,
+  contact: PersonalizeContact,
+  defaults?: { name?: string; firstName?: string; phone?: string; email?: string }
+): MetaTemplateParamItem[] {
+  const fullName = (contact.name || '').trim();
+  const firstName = fullName.split(/\s+/)[0] || '';
+  const phone = (contact.phone || '').trim();
+  const email = (contact.email || '').trim();
+
+  const items: MetaTemplateParamItem[] = [];
+  const regex = new RegExp(TOKEN_REGEX.source, 'gi');
+  let match: RegExpExecArray | null;
+  let position = 1;
+
+  while ((match = regex.exec(templateBody)) !== null) {
+    const key = match[1].toLowerCase() as 'name' | 'first_name' | 'phone' | 'email';
+    const fallback = match[2] ? match[2].trim() : '';
+    let value = fallback;
+    if (key === 'first_name') {
+      value = firstName || fallback || defaults?.firstName || 'there';
+    } else if (key === 'name') {
+      value = fullName || fallback || defaults?.name || 'Friend';
+    } else if (key === 'phone') {
+      value = phone || fallback || defaults?.phone || '';
+    } else if (key === 'email') {
+      value = email || fallback || defaults?.email || '';
+    }
+    items.push({
+      position: position++,
+      rawToken: match[0],
+      key,
+      value,
+    });
+  }
+
+  return items;
+}
+
 export function countMissingVariableContacts(
   template: string,
   contacts: PersonalizeContact[]

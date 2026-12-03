@@ -1,5 +1,5 @@
 import nodemailer from 'nodemailer';
-import { eq, and, lte } from 'drizzle-orm';
+import { eq, and, lte, inArray } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   campaigns,
@@ -10,7 +10,7 @@ import {
   templates,
 } from '../db/schema.ts';
 import { sanitizeEmailHtml } from '../lib/sanitize.ts';
-import { personalizeText } from '../lib/personalize.ts';
+import { extractOrderedMetaTemplateParams, personalizeText } from '../lib/personalize.ts';
 
 export function personalizeMessage(
   template: string,
@@ -305,18 +305,31 @@ export async function executeCampaignById(campaignId: number, appBaseUrl: string
       .from(campaignRecipients)
       .where(eq(campaignRecipients.campaignId, campaignId));
 
+    const recContactIds = Array.from(
+      new Set(recipients.map((r) => r.contactId).filter((id): id is number => Boolean(id)))
+    );
+    const contactRows = recContactIds.length
+      ? await db
+          .select()
+          .from(contacts)
+          .where(and(eq(contacts.userId, campaign.userId), inArray(contacts.id, recContactIds)))
+      : [];
+    const contactById = new Map(contactRows.map((c) => [c.id, c]));
+
     for (const rec of recipients) {
       if (rec.status !== 'queued') continue;
+      const fullContact = rec.contactId ? contactById.get(rec.contactId) : undefined;
+      const personalizeCtx = {
+        name: fullContact?.name || rec.contactName,
+        phone:
+          fullContact?.phone || (campaign.channel === 'whatsapp' ? rec.destination : undefined),
+        email: fullContact?.email || (campaign.channel === 'email' ? rec.destination : undefined),
+      };
 
       if (campaign.channel === 'whatsapp') {
-        const templateParams: string[] = [];
-        if (waMetaTemplate) {
-          if (/\{\{\s*first_name(?:\s*\|[^}]*)?\}\}/i.test(campaign.body)) {
-            templateParams.push((rec.contactName || '').trim().split(/\s+/)[0] || 'there');
-          }
-          if (/\{\{\s*name(?:\s*\|[^}]*)?\}\}/i.test(campaign.body)) templateParams.push(rec.contactName);
-          if (/\{\{\s*phone(?:\s*\|[^}]*)?\}\}/i.test(campaign.body)) templateParams.push(rec.destination);
-        }
+        const templateParams = waMetaTemplate
+          ? extractOrderedMetaTemplateParams(campaign.body, personalizeCtx).map((p) => p.value)
+          : [];
 
         const result = await sendWhatsAppMessage({
           integration,
@@ -348,10 +361,10 @@ export async function executeCampaignById(campaignId: number, appBaseUrl: string
           ? `${appBaseUrl.replace(/\/$/, '')}/api/unsubscribe?cid=${rec.contactId}&u=${campaign.userId}`
           : undefined;
 
-        const personalizedSubject = personalizeMessage(campaign.subject || 'Update from ConnectFlow', {
-          name: rec.contactName,
-          email: rec.destination,
-        });
+        const personalizedSubject = personalizeMessage(
+          campaign.subject || 'Update from ConnectFlow',
+          personalizeCtx
+        );
 
         const result = await sendEmailMessage({
           integration,
