@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
+import { downloadCsv } from '../lib/csv';
 import { AuditLog } from '../types';
 import { useToast } from '../components/ToastContext';
 import { ConnectWhatsAppModal } from '../components/ConnectWhatsAppModal';
@@ -65,6 +66,8 @@ export const SettingsPage: React.FC = () => {
   const [auditSearch, setAuditSearch] = useState('');
   const [auditChannelFilter, setAuditChannelFilter] = useState<'all' | 'whatsapp' | 'email' | 'system'>('all');
   const [suppressedContacts, setSuppressedContacts] = useState<SuppressedContactItem[]>([]);
+  const [suppressionSearch, setSuppressionSearch] = useState('');
+  const [exportingCompliance, setExportingCompliance] = useState(false);
   const [restoringContactId, setRestoringContactId] = useState<number | null>(null);
   const [testingChannel, setTestingChannel] = useState<'whatsapp' | 'email' | null>(null);
   const [testResults, setTestResults] = useState<{
@@ -236,6 +239,55 @@ export const SettingsPage: React.FC = () => {
       return true;
     });
   }, [auditLogs, auditSearch, auditChannelFilter]);
+
+  const filteredSuppressedContacts = useMemo(() => {
+    const q = suppressionSearch.trim().toLowerCase();
+    if (!q) return suppressedContacts;
+    return suppressedContacts.filter(
+      (sc) =>
+        sc.name.toLowerCase().includes(q) ||
+        (sc.email || '').toLowerCase().includes(q) ||
+        (sc.phone || '').toLowerCase().includes(q)
+    );
+  }, [suppressedContacts, suppressionSearch]);
+
+  const handleExportSuppressionCsv = () => {
+    if (suppressedContacts.length === 0) return;
+    downloadCsv(
+      `connectflow_suppression_list_${new Date().toISOString().slice(0, 10)}.csv`,
+      ['id', 'name', 'email', 'phone', 'email_suppressed', 'email_unsubscribed_at', 'whatsapp_opt_out_at'],
+      suppressedContacts.map((sc) => [
+        sc.id,
+        sc.name,
+        sc.email || '',
+        sc.phone || '',
+        sc.suppressedEmail ? 'yes' : 'no',
+        sc.emailUnsubscribedAt || '',
+        sc.whatsappOptOutAt || '',
+      ])
+    );
+    showToast('Suppression list exported', `${suppressedContacts.length} contact(s) saved to CSV.`, 'success');
+  };
+
+  const handleExportComplianceSnapshot = async () => {
+    setExportingCompliance(true);
+    try {
+      const snapshot = await apiRequest<Record<string, unknown>>('/api/compliance/export');
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `connectflow_compliance_snapshot_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Compliance report exported', 'Consent & audit snapshot downloaded (secrets excluded).', 'success');
+      void loadSettingsTelemetry();
+    } catch (err: any) {
+      showToast('Export failed', err.message || 'Unable to export compliance snapshot.', 'error');
+    } finally {
+      setExportingCompliance(false);
+    }
+  };
 
   const handleRestoreSuppression = async (
     item: SuppressedContactItem,
@@ -692,16 +744,38 @@ export const SettingsPage: React.FC = () => {
           </div>
           {/* Suppression & Opt-Out Compliance List */}
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <UserCheck className="w-4 h-4 text-slate-500 shrink-0" />
                 <h2 className="font-display text-sm font-semibold text-slate-900">
                   Suppression &amp; Opt-Outs
                 </h2>
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  · {suppressedContacts.length}
+                </span>
               </div>
-              <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-                {suppressedContacts.length} contact(s)
-              </span>
+              <div className="flex items-center gap-1.5">
+                {suppressedContacts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExportSuppressionCsv}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>CSV</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={exportingCompliance}
+                  onClick={handleExportComplianceSnapshot}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                  title="Download full consent & audit compliance snapshot (excludes all API keys)"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>{exportingCompliance ? 'Exporting...' : 'Compliance JSON'}</span>
+                </button>
+              </div>
             </div>
 
             {suppressedContacts.length === 0 ? (
@@ -709,8 +783,26 @@ export const SettingsPage: React.FC = () => {
                 No suppressed emails or WhatsApp STOP opt-outs recorded. Unsubscribes and hard bounces appear here automatically.
               </p>
             ) : (
-              <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg">
-                {suppressedContacts.map((sc) => (
+              <>
+                {suppressedContacts.length > 3 && (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={suppressionSearch}
+                      onChange={(e) => setSuppressionSearch(e.target.value)}
+                      placeholder="Filter suppressed contacts..."
+                      className="w-full pl-7 pr-2.5 py-1.5 text-xs border border-slate-200 rounded-md bg-white focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                )}
+                <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                  {filteredSuppressedContacts.length === 0 ? (
+                    <p className="p-4 text-center text-xs text-slate-500">
+                      No matching suppressed contacts.
+                    </p>
+                  ) : (
+                    filteredSuppressedContacts.map((sc) => (
                   <div
                     key={sc.id}
                     className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
@@ -749,8 +841,10 @@ export const SettingsPage: React.FC = () => {
                       )}
                     </div>
                   </div>
-                ))}
-              </div>
+                    ))
+                  )}
+                </div>
+              </>
             )}
           </div>
         </div>

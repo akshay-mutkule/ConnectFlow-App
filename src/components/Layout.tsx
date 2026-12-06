@@ -51,6 +51,16 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
     templates: Template[];
   }>({ contacts: [], campaigns: [], templates: [] });
   const [cmdLoading, setCmdLoading] = useState(false);
+  const [cmdActiveIdx, setCmdActiveIdx] = useState(0);
+
+  const quickActions = [
+    { label: 'Send WhatsApp Message', path: '/whatsapp', meta: 'Compose campaign' },
+    { label: 'Send Email', path: '/email', meta: 'Compose email' },
+    { label: 'Manage Contacts', path: '/contacts', meta: 'Audience & tags' },
+    { label: 'Delivery Insights', path: '/campaigns?view=insights', meta: 'Analytics & diagnostics' },
+    { label: 'Templates Library', path: '/templates', meta: 'Approved & drafts' },
+    { label: 'Workspace Settings', path: '/settings', meta: 'Integrations & compliance' },
+  ];
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -108,10 +118,44 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
     return () => clearTimeout(timer);
   }, [cmdQuery, cmdOpen]);
 
+  const flatItems: Array<{ key: string; path: string }> = !cmdQuery.trim()
+    ? quickActions.map((qa) => ({ key: `qa-${qa.path}`, path: qa.path }))
+    : [
+        ...cmdResults.contacts.map((c) => ({ key: `c-${c.id}`, path: `/contacts?contactId=${c.id}` })),
+        ...cmdResults.campaigns.map((c) => ({
+          key: `cmp-${c.id}`,
+          path: `/campaigns?campaignId=${c.id}`,
+        })),
+        ...cmdResults.templates.map((t) => ({
+          key: `t-${t.id}`,
+          path: t.channel === 'whatsapp' ? `/whatsapp?templateId=${t.id}` : `/email?templateId=${t.id}`,
+        })),
+      ];
+
+  useEffect(() => {
+    setCmdActiveIdx(0);
+  }, [cmdQuery, cmdOpen, cmdResults.contacts.length, cmdResults.campaigns.length, cmdResults.templates.length]);
+
   const jumpTo = (path: string) => {
     setCmdOpen(false);
     setCmdQuery('');
+    setCmdActiveIdx(0);
     navigate(path);
+  };
+
+  const handleCmdKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (flatItems.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setCmdActiveIdx((prev) => (prev + 1) % flatItems.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setCmdActiveIdx((prev) => (prev - 1 + flatItems.length) % flatItems.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = flatItems[cmdActiveIdx];
+      if (target) jumpTo(target.path);
+    }
   };
 
   const sidebarContent = (
@@ -266,6 +310,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
                 autoFocus
                 value={cmdQuery}
                 onChange={(e) => setCmdQuery(e.target.value)}
+                onKeyDown={handleCmdKeyDown}
                 placeholder="Search contacts, campaigns, or templates..."
                 className="flex-1 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
               />
@@ -280,31 +325,29 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
 
             <div className="max-h-80 overflow-y-auto p-2 space-y-3">
               {!cmdQuery.trim() ? (
-                <div className="p-2 space-y-1">
-                  <button
-                    type="button"
-                    onClick={() => jumpTo('/whatsapp')}
-                    className="w-full flex items-center justify-between px-3 py-2 text-xs font-medium text-slate-700 rounded-lg hover:bg-emerald-50 hover:text-emerald-800"
-                  >
-                    <span>Send WhatsApp Message</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => jumpTo('/email')}
-                    className="w-full flex items-center justify-between px-3 py-2 text-xs font-medium text-slate-700 rounded-lg hover:bg-blue-50 hover:text-blue-700"
-                  >
-                    <span>Send Email</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => jumpTo('/contacts')}
-                    className="w-full flex items-center justify-between px-3 py-2 text-xs font-medium text-slate-700 rounded-lg hover:bg-slate-100"
-                  >
-                    <span>Manage Contacts</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
+                <div className="p-1 space-y-0.5">
+                  <p className="px-2.5 py-1 text-[11px] font-semibold text-slate-400">
+                    Quick Actions
+                  </p>
+                  {quickActions.map((qa, idx) => (
+                    <button
+                      key={qa.path}
+                      type="button"
+                      onMouseEnter={() => setCmdActiveIdx(idx)}
+                      onClick={() => jumpTo(qa.path)}
+                      className={`w-full flex items-center justify-between px-3 py-2 text-xs font-medium rounded-lg transition-colors ${
+                        cmdActiveIdx === idx
+                          ? 'bg-slate-100 text-slate-900'
+                          : 'text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>{qa.label}</span>
+                      <span className="inline-flex items-center gap-2 text-[11px] text-slate-400 font-normal">
+                        <span>{qa.meta}</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </span>
+                    </button>
+                  ))}
                 </div>
               ) : cmdLoading ? (
                 <p className="p-6 text-center text-xs text-slate-500">Searching...</p>
@@ -319,12 +362,15 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
                   {cmdResults.contacts.length > 0 && (
                     <div>
                       <p className="px-2 py-1 text-[11px] font-semibold text-slate-400">Contacts</p>
-                      {cmdResults.contacts.map((c) => (
+                      {cmdResults.contacts.map((c, idx) => (
                         <button
                           key={c.id}
                           type="button"
+                          onMouseEnter={() => setCmdActiveIdx(idx)}
                           onClick={() => jumpTo(`/contacts?contactId=${c.id}`)}
-                          className="w-full flex items-center justify-between px-3 py-2 text-left rounded-lg hover:bg-slate-50"
+                          className={`w-full flex items-center justify-between px-3 py-2 text-left rounded-lg ${
+                            cmdActiveIdx === idx ? 'bg-slate-100' : 'hover:bg-slate-50'
+                          }`}
                         >
                           <div>
                             <p className="text-xs font-semibold text-slate-900">{c.name}</p>
@@ -340,51 +386,67 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
                   {cmdResults.campaigns.length > 0 && (
                     <div>
                       <p className="px-2 py-1 text-[11px] font-semibold text-slate-400">Campaigns</p>
-                      {cmdResults.campaigns.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => jumpTo(`/campaigns?campaignId=${c.id}`)}
-                          className="w-full flex items-center justify-between px-3 py-2 text-left rounded-lg hover:bg-slate-50"
-                        >
-                          <div>
-                            <p className="text-xs font-semibold text-slate-900">{c.name}</p>
-                            <p className="text-[11px] text-slate-500 capitalize">
-                              {c.channel} · {c.status}
-                            </p>
-                          </div>
-                          <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
-                        </button>
-                      ))}
+                      {cmdResults.campaigns.map((c, idx) => {
+                        const globalIdx = cmdResults.contacts.length + idx;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onMouseEnter={() => setCmdActiveIdx(globalIdx)}
+                            onClick={() => jumpTo(`/campaigns?campaignId=${c.id}`)}
+                            className={`w-full flex items-center justify-between px-3 py-2 text-left rounded-lg ${
+                              cmdActiveIdx === globalIdx ? 'bg-slate-100' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <div>
+                              <p className="text-xs font-semibold text-slate-900">{c.name}</p>
+                              <p className="text-[11px] text-slate-500 capitalize">
+                                {c.channel} · {c.status}
+                              </p>
+                            </div>
+                            <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                   {cmdResults.templates.length > 0 && (
                     <div>
                       <p className="px-2 py-1 text-[11px] font-semibold text-slate-400">Templates</p>
-                      {cmdResults.templates.map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() =>
-                            jumpTo(
-                              t.channel === 'whatsapp'
-                                ? `/whatsapp?templateId=${t.id}`
-                                : `/email?templateId=${t.id}`
-                            )
-                          }
-                          className="w-full flex items-center justify-between px-3 py-2 text-left rounded-lg hover:bg-slate-50"
-                        >
-                          <div>
-                            <p className="text-xs font-semibold text-slate-900">{t.name}</p>
-                            <p className="text-[11px] text-slate-500 capitalize">{t.channel}</p>
-                          </div>
-                          <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
-                        </button>
-                      ))}
+                      {cmdResults.templates.map((t, idx) => {
+                        const globalIdx = cmdResults.contacts.length + cmdResults.campaigns.length + idx;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onMouseEnter={() => setCmdActiveIdx(globalIdx)}
+                            onClick={() =>
+                              jumpTo(
+                                t.channel === 'whatsapp'
+                                  ? `/whatsapp?templateId=${t.id}`
+                                  : `/email?templateId=${t.id}`
+                              )
+                            }
+                            className={`w-full flex items-center justify-between px-3 py-2 text-left rounded-lg ${
+                              cmdActiveIdx === globalIdx ? 'bg-slate-100' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <div>
+                              <p className="text-xs font-semibold text-slate-900">{t.name}</p>
+                              <p className="text-[11px] text-slate-500 capitalize">{t.channel}</p>
+                            </div>
+                            <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </>
               )}
+            </div>
+            <div className="px-4 py-2 bg-[#F8FAFC] border-t border-slate-200 flex items-center justify-between text-[11px] font-mono text-slate-400">
+              <span>↑↓ navigate · ↵ open</span>
+              <span>ESC close</span>
             </div>
           </div>
         </div>

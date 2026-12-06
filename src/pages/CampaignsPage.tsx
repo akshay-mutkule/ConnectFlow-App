@@ -27,6 +27,8 @@ import { apiRequest } from '../lib/api';
 import { Campaign, CampaignRecipient } from '../types';
 import { useToast } from '../components/ToastContext';
 import { sanitizeEmailHtml } from '../lib/sanitize';
+import { downloadCsv } from '../lib/csv';
+import { DeliveryInsightsPanel } from '../components/DeliveryInsightsPanel';
 
 type FilterTab = 'all' | 'whatsapp' | 'email' | 'completed' | 'failed' | 'scheduled';
 
@@ -36,6 +38,7 @@ export const CampaignsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [loading, setLoading] = useState(true);
+  const [viewMode, setViewMode] = useState<'runs' | 'insights'>('runs');
   const [filter, setFilter] = useState<FilterTab>('all');
   const [search, setSearch] = useState('');
 
@@ -98,9 +101,16 @@ export const CampaignsPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const v = searchParams.get('view');
+    if (v === 'insights') {
+      setViewMode('insights');
+    } else if (v === 'runs') {
+      setViewMode('runs');
+    }
     const f = searchParams.get('filter') as FilterTab | null;
     if (f && ['all', 'whatsapp', 'email', 'completed', 'failed', 'scheduled'].includes(f)) {
       setFilter(f);
+      setViewMode('runs');
     }
     const cid = searchParams.get('campaignId');
     if (!cid || campaigns.length === 0) return;
@@ -384,44 +394,37 @@ export const CampaignsPage: React.FC = () => {
 
   const handleExportCampaignsCsv = () => {
     if (!filtered.length) return;
-    const esc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = [
-      'id',
-      'name',
-      'channel',
-      'mode',
-      'status',
-      'total_recipients',
-      'sent',
-      'delivered',
-      'read',
-      'bounced',
-      'failed',
-      'created_at',
-    ].join(',');
-    const rows = filtered.map((c) =>
+    downloadCsv(
+      `connectflow_campaigns_${new Date().toISOString().slice(0, 10)}.csv`,
       [
-        String(c.id),
-        esc(c.name),
+        'id',
+        'name',
+        'channel',
+        'mode',
+        'status',
+        'total_recipients',
+        'sent',
+        'delivered',
+        'read',
+        'bounced',
+        'failed',
+        'created_at',
+      ],
+      filtered.map((c) => [
+        c.id,
+        c.name,
         c.channel,
         c.executionMode,
         c.status,
-        String(c.totalRecipients),
-        String(c.sentCount),
-        String(c.deliveredCount),
-        String(c.readCount),
-        String(c.bouncedCount),
-        String(c.failedCount),
-        esc(c.createdAt),
-      ].join(',')
+        c.totalRecipients,
+        c.sentCount,
+        c.deliveredCount,
+        c.readCount,
+        c.bouncedCount,
+        c.failedCount,
+        c.createdAt,
+      ])
     );
-    const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `connectflow_campaigns_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
     showToast('Campaigns exported', `${filtered.length} campaign(s) saved to CSV.`, 'success');
   };
 
@@ -487,12 +490,40 @@ export const CampaignsPage: React.FC = () => {
     <div className="space-y-6">
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs text-slate-500 font-mono tabular-nums">
-          {filtered.length} campaign{filtered.length === 1 ? '' : 's'}
-        </p>
+        <div className="flex items-center gap-3">
+          <div className="inline-flex items-center gap-0.5 p-0.5 bg-[#F8FAFC] border border-slate-200 rounded-md">
+            <button
+              type="button"
+              onClick={() => setViewMode('runs')}
+              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                viewMode === 'runs'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              All Runs ({campaigns.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('insights')}
+              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                viewMode === 'insights'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Delivery Insights
+            </button>
+          </div>
+          {viewMode === 'runs' && (
+            <p className="text-xs text-slate-500 font-mono tabular-nums hidden sm:block">
+              {filtered.length} shown
+            </p>
+          )}
+        </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {filtered.length > 0 && (
+          {viewMode === 'runs' && filtered.length > 0 && (
             <button
               type="button"
               onClick={handleExportCampaignsCsv}
@@ -519,6 +550,10 @@ export const CampaignsPage: React.FC = () => {
         </div>
       </div>
 
+      {viewMode === 'insights' ? (
+        <DeliveryInsightsPanel />
+      ) : (
+        <>
       {/* Unified 4-Column Metric Strip */}
       <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 sm:divide-x divide-slate-200 overflow-hidden">
         <div className="p-4">
@@ -1652,6 +1687,8 @@ export const CampaignsPage: React.FC = () => {
           </div>
         );
       })()}
+        </>
+      )}
     </div>
   );
 };

@@ -2664,6 +2664,263 @@ app.get('/api/compliance/summary', requireAuth, async (req: AuthRequest, res) =>
   }
 });
 
+// Downloadable Compliance & Consent Snapshot (excludes all provider secrets)
+app.get('/api/compliance/export', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await resolveDbUser(req);
+    const [allContacts, logs] = await Promise.all([
+      db
+        .select({
+          id: contacts.id,
+          name: contacts.name,
+          phone: contacts.phone,
+          email: contacts.email,
+          whatsappOptIn: contacts.whatsappOptIn,
+          emailOptIn: contacts.emailOptIn,
+          suppressedEmail: contacts.suppressedEmail,
+          emailUnsubscribedAt: contacts.emailUnsubscribedAt,
+          whatsappOptOutAt: contacts.whatsappOptOutAt,
+          source: contacts.source,
+          createdAt: contacts.createdAt,
+        })
+        .from(contacts)
+        .where(eq(contacts.userId, dbUser.id))
+        .orderBy(desc(contacts.createdAt)),
+      db
+        .select({
+          id: auditLogs.id,
+          action: auditLogs.action,
+          channel: auditLogs.channel,
+          details: auditLogs.details,
+          createdAt: auditLogs.createdAt,
+        })
+        .from(auditLogs)
+        .where(eq(auditLogs.userId, dbUser.id))
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(200),
+    ]);
+
+    const suppressedContacts = allContacts.filter(
+      (c) => c.suppressedEmail || Boolean(c.emailUnsubscribedAt) || Boolean(c.whatsappOptOutAt)
+    );
+
+    await db.insert(auditLogs).values({
+      userId: dbUser.id,
+      action: 'compliance_exported',
+      channel: null,
+      details: `Exported compliance snapshot (${allContacts.length} contacts, ${suppressedContacts.length} suppressed, ${logs.length} audit events).`,
+    });
+
+    res.json({
+      exportedAt: new Date().toISOString(),
+      workspace: {
+        email: dbUser.email,
+        displayName: dbUser.displayName,
+        companyName: dbUser.companyName,
+        dailySendLimit: dbUser.dailySendLimit,
+      },
+      summary: {
+        totalContacts: allContacts.length,
+        whatsappOptedIn: allContacts.filter((c) => c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone)).length,
+        emailOptedIn: allContacts.filter((c) => c.emailOptIn && !c.suppressedEmail && !c.emailUnsubscribedAt && Boolean(c.email)).length,
+        suppressedCount: suppressedContacts.length,
+      },
+      suppressedContacts,
+      recentAuditLogs: logs,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Failed to export compliance report' });
+  }
+});
+
+// Delivery & Template Performance Insights
+app.get('/api/analytics/delivery-insights', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await resolveDbUser(req);
+    const rawDays = String(req.query.days || 'all').toLowerCase();
+    const allowedDays = new Set(['7', '30', '90']);
+    const daysNum = allowedDays.has(rawDays) ? Number(rawDays) : null;
+    const cutoff = daysNum ? new Date(Date.now() - daysNum * 24 * 60 * 60 * 1000) : null;
+
+    const campaignWhere = cutoff
+      ? and(eq(campaigns.userId, dbUser.id), gte(campaigns.createdAt, cutoff))
+      : eq(campaigns.userId, dbUser.id);
+
+    const [userCampaigns, userTemplates] = await Promise.all([
+      db
+        .select()
+        .from(campaigns)
+        .where(campaignWhere)
+        .orderBy(desc(campaigns.createdAt)),
+      db
+        .select({
+          id: templates.id,
+          name: templates.name,
+          channel: templates.channel,
+          templateCategory: templates.templateCategory,
+        })
+        .from(templates)
+        .where(eq(templates.userId, dbUser.id)),
+    ]);
+
+    const campaignIds = userCampaigns.map((c) => c.id);
+    const campaignChannelById = new Map(userCampaigns.map((c) => [c.id, c.channel]));
+
+    const issueRecipients =
+      campaignIds.length > 0
+        ? await db
+            .select({
+              campaignId: campaignRecipients.campaignId,
+              status: campaignRecipients.status,
+              errorMessage: campaignRecipients.errorMessage,
+            })
+            .from(campaignRecipients)
+            .where(
+              and(
+                inArray(campaignRecipients.campaignId, campaignIds),
+                inArray(campaignRecipients.status, ['failed', 'bounced'])
+              )
+            )
+        : [];
+
+    // Failure reason breakdown
+    const reasonMap = new Map<string, { reason: string; channel: 'whatsapp' | 'email'; count: number }>();
+    for (const row of issueRecipients) {
+      const ch = (campaignChannelById.get(row.campaignId) === 'email' ? 'email' : 'whatsapp') as
+        | 'whatsapp'
+        | 'email';
+      const cleaned = (row.errorMessage || (row.status === 'bounced' ? 'Recipient address bounced' : 'Unknown provider error'))
+        .trim()
+        .slice(0, 120);
+      const key = `${ch}::${cleaned.toLowerCase()}`;
+      const existing = reasonMap.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        reasonMap.set(key, { reason: cleaned, channel: ch, count: 1 });
+      }
+    }
+    const failureReasons = Array.from(reasonMap.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 8);
+
+    // Template performance leaderboard
+    const templateMetaById = new Map(userTemplates.map((t) => [t.id, t]));
+    const tplStatsMap = new Map<
+      number,
+      {
+        templateId: number;
+        name: string;
+        channel: 'whatsapp' | 'email';
+        templateCategory: string;
+        campaignsCount: number;
+        totalSent: number;
+        deliveredCount: number;
+        readCount: number;
+        issuesCount: number;
+      }
+    >();
+
+    for (const c of userCampaigns) {
+      if (!c.templateId) continue;
+      const meta = templateMetaById.get(c.templateId);
+      if (!meta) continue;
+      const entry = tplStatsMap.get(c.templateId) || {
+        templateId: c.templateId,
+        name: meta.name,
+        channel: (meta.channel === 'email' ? 'email' : 'whatsapp') as 'whatsapp' | 'email',
+        templateCategory: meta.templateCategory,
+        campaignsCount: 0,
+        totalSent: 0,
+        deliveredCount: 0,
+        readCount: 0,
+        issuesCount: 0,
+      };
+      entry.campaignsCount += 1;
+      entry.totalSent += c.sentCount;
+      entry.deliveredCount += Math.max(c.deliveredCount, c.sentCount - c.failedCount - c.bouncedCount);
+      entry.readCount += c.readCount;
+      entry.issuesCount += c.failedCount + c.bouncedCount;
+      tplStatsMap.set(c.templateId, entry);
+    }
+
+    const templatePerformance = Array.from(tplStatsMap.values())
+      .map((item) => ({
+        ...item,
+        deliveryRate: item.totalSent > 0 ? Math.min(100, Math.round((item.deliveredCount / item.totalSent) * 100)) : 0,
+        readRate: item.totalSent > 0 ? Math.min(100, Math.round((item.readCount / item.totalSent) * 100)) : 0,
+      }))
+      .sort((a, b) => b.campaignsCount - a.campaignsCount || b.deliveryRate - a.deliveryRate);
+
+    // Hourly send-window performance (0-23 UTC)
+    const hourBuckets = Array.from({ length: 24 }, (_, hour) => ({
+      hour,
+      label: `${String(hour).padStart(2, '0')}:00`,
+      campaignsCount: 0,
+      sent: 0,
+      delivered: 0,
+      read: 0,
+      issues: 0,
+    }));
+
+    for (const c of userCampaigns) {
+      if (c.sentCount <= 0) continue;
+      const refDate = c.completedAt ? new Date(c.completedAt) : new Date(c.createdAt);
+      const hr = refDate.getUTCHours();
+      const b = hourBuckets[hr];
+      if (!b) continue;
+      b.campaignsCount += 1;
+      b.sent += c.sentCount;
+      b.delivered += Math.max(c.deliveredCount, c.sentCount - c.failedCount - c.bouncedCount);
+      b.read += c.readCount;
+      b.issues += c.failedCount + c.bouncedCount;
+    }
+
+    const hourlyPerformance = hourBuckets.map((b) => ({
+      ...b,
+      deliveryRate: b.sent > 0 ? Math.min(100, Math.round((b.delivered / b.sent) * 100)) : 0,
+      readRate: b.sent > 0 ? Math.min(100, Math.round((b.read / b.sent) * 100)) : 0,
+    }));
+
+    const activeHours = hourlyPerformance.filter((h) => h.sent > 0);
+    const bestHour =
+      activeHours.length > 0
+        ? [...activeHours].sort(
+            (a, b) => b.deliveryRate - a.deliveryRate || b.readRate - a.readRate || b.sent - a.sent
+          )[0]
+        : null;
+
+    const totalSent = userCampaigns.reduce((acc, c) => acc + c.sentCount, 0);
+    const deliveredCount = userCampaigns.reduce(
+      (acc, c) => acc + Math.max(c.deliveredCount, c.sentCount - c.failedCount - c.bouncedCount),
+      0
+    );
+    const readCount = userCampaigns.reduce((acc, c) => acc + c.readCount, 0);
+    const bouncedCount = userCampaigns.reduce((acc, c) => acc + c.bouncedCount, 0);
+    const failedCount = userCampaigns.reduce((acc, c) => acc + c.failedCount, 0);
+
+    res.json({
+      days: daysNum ? String(daysNum) : 'all',
+      summary: {
+        totalCampaigns: userCampaigns.length,
+        totalSent,
+        deliveredCount,
+        readCount,
+        bouncedCount,
+        failedCount,
+        deliveryRate: totalSent > 0 ? Math.min(100, Math.round((deliveredCount / totalSent) * 100)) : 0,
+        readRate: totalSent > 0 ? Math.min(100, Math.round((readCount / totalSent) * 100)) : 0,
+      },
+      bestHour,
+      templatePerformance,
+      failureReasons,
+      hourlyPerformance,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Failed to compute delivery insights' });
+  }
+});
+
 const PORT = Number(process.env.PORT) || 3000;
 
 async function startServer() {

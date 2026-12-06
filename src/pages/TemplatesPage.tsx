@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Plus,
@@ -11,11 +11,17 @@ import {
   Search,
   Copy,
   Layers,
+  Download,
+  Upload,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import { Template } from '../types';
+import { DeliveryInsights, Template, TemplatePerformanceItem } from '../types';
 import { useToast } from '../components/ToastContext';
-import { personalizeText } from '../lib/personalize';
+import {
+  analyzePersonalization,
+  extractOrderedMetaTemplateParams,
+  personalizeText,
+} from '../lib/personalize';
 import { sanitizeEmailHtml } from '../lib/sanitize';
 
 const SAMPLE_PREVIEW_CONTACT = {
@@ -84,12 +90,25 @@ export const TemplatesPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [modalBodyMode, setModalBodyMode] = useState<'write' | 'preview'>('write');
   const [loadingStarterPack, setLoadingStarterPack] = useState(false);
+  const [importingJson, setImportingJson] = useState(false);
+  const [perfByTemplateId, setPerfByTemplateId] = useState<Map<number, TemplatePerformanceItem>>(
+    new Map()
+  );
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadTemplates = async () => {
     setLoading(true);
     try {
-      const res = await apiRequest<{ templates: Template[] }>('/api/templates');
+      const [res, insightsRes] = await Promise.all([
+        apiRequest<{ templates: Template[] }>('/api/templates'),
+        apiRequest<DeliveryInsights>('/api/analytics/delivery-insights?days=all').catch(() => null),
+      ]);
       setTemplates(res.templates);
+      if (insightsRes?.templatePerformance) {
+        setPerfByTemplateId(
+          new Map(insightsRes.templatePerformance.map((item) => [item.templateId, item]))
+        );
+      }
     } catch (err: any) {
       showToast('Failed to load templates', err.message, 'error');
     } finally {
@@ -255,6 +274,127 @@ export const TemplatesPage: React.FC = () => {
     }
   };
 
+  const handleExportJson = () => {
+    if (templates.length === 0) return;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      version: 1,
+      templates: templates.map((t) => ({
+        name: t.name,
+        channel: t.channel,
+        templateCategory: t.templateCategory,
+        metaTemplateName: t.metaTemplateName,
+        metaLanguage: t.metaLanguage || 'en_US',
+        subject: t.subject,
+        body: t.body,
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `connectflow_templates_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Templates exported', `${templates.length} template(s) downloaded as JSON.`, 'success');
+  };
+
+  const handleImportJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 1_000_000) {
+      showToast('File too large', 'Template JSON files must be under 1 MB.', 'error');
+      return;
+    }
+    setImportingJson(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.templates) ? parsed.templates : null;
+      if (!list || list.length === 0) {
+        showToast('Invalid template file', 'Expected a JSON array or object with a "templates" array.', 'error');
+        return;
+      }
+      const existingNames = new Set(templates.map((t) => t.name.toLowerCase()));
+      const created: Template[] = [];
+      let skipped = 0;
+
+      for (const raw of list.slice(0, 50)) {
+        if (!raw || typeof raw !== 'object') {
+          skipped += 1;
+          continue;
+        }
+        const tplName = typeof raw.name === 'string' ? raw.name.trim().slice(0, 120) : '';
+        const tplBody = typeof raw.body === 'string' ? raw.body.trim().slice(0, 15000) : '';
+        const tplChannel = raw.channel === 'email' ? 'email' : raw.channel === 'whatsapp' ? 'whatsapp' : null;
+        if (!tplName || !tplBody || !tplChannel) {
+          skipped += 1;
+          continue;
+        }
+        if (existingNames.has(tplName.toLowerCase())) {
+          skipped += 1;
+          continue;
+        }
+        const tplCat =
+          tplChannel === 'whatsapp' && raw.templateCategory === 'whatsapp_approved'
+            ? 'whatsapp_approved'
+            : 'draft';
+        const res = await apiRequest<{ template: Template }>('/api/templates', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: tplName,
+            channel: tplChannel,
+            templateCategory: tplCat,
+            metaTemplateName:
+              tplCat === 'whatsapp_approved' && typeof raw.metaTemplateName === 'string'
+                ? raw.metaTemplateName.trim().slice(0, 120)
+                : null,
+            metaLanguage:
+              typeof raw.metaLanguage === 'string' && raw.metaLanguage.trim()
+                ? raw.metaLanguage.trim().slice(0, 20)
+                : 'en_US',
+            subject:
+              tplChannel === 'email' && typeof raw.subject === 'string'
+                ? raw.subject.trim().slice(0, 200)
+                : null,
+            body: tplBody,
+          }),
+        });
+        created.push(res.template);
+        existingNames.add(tplName.toLowerCase());
+      }
+
+      if (created.length > 0) {
+        setTemplates((prev) => [...created, ...prev]);
+        showToast(
+          'Templates imported',
+          `Added ${created.length} template(s)${skipped > 0 ? ` · ${skipped} skipped` : ''}.`,
+          'success'
+        );
+      } else {
+        showToast('No new templates added', `${skipped} duplicate or invalid item(s) skipped.`, 'info');
+      }
+    } catch (err: any) {
+      showToast('Import failed', err?.message || 'Unable to parse JSON file.', 'error');
+    } finally {
+      setImportingJson(false);
+    }
+  };
+
+  const modalTokenAnalysis = useMemo(
+    () => analyzePersonalization(`${subject} ${body}`, [SAMPLE_PREVIEW_CONTACT]),
+    [subject, body]
+  );
+
+  const modalMetaParams = useMemo(
+    () =>
+      category === 'whatsapp_approved'
+        ? extractOrderedMetaTemplateParams(body, SAMPLE_PREVIEW_CONTACT)
+        : [],
+    [category, body]
+  );
+
   const useTemplate = (t: Template) => {
     navigate(t.channel === 'whatsapp' ? `/whatsapp?templateId=${t.id}` : `/email?templateId=${t.id}`);
   };
@@ -314,6 +454,34 @@ export const TemplatesPage: React.FC = () => {
             />
           </div>
 
+          <input
+            ref={importInputRef}
+            type="file"
+            accept="application/json,.json"
+            className="hidden"
+            onChange={handleImportJsonFile}
+          />
+          <button
+            type="button"
+            disabled={importingJson}
+            onClick={() => importInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            title="Import templates from JSON"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>{importingJson ? 'Importing...' : 'Import'}</span>
+          </button>
+          {templates.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExportJson}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              title="Export templates as JSON"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={loadingStarterPack}
@@ -321,7 +489,7 @@ export const TemplatesPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
           >
             <Layers className="w-3.5 h-3.5" />
-            <span>{loadingStarterPack ? 'Loading...' : 'Load Starter Pack'}</span>
+            <span>{loadingStarterPack ? 'Loading...' : 'Starter Pack'}</span>
           </button>
 
           <button
@@ -373,7 +541,7 @@ export const TemplatesPage: React.FC = () => {
                       <h2 className="font-display text-[15px] font-semibold text-slate-900 truncate">
                         {t.name}
                       </h2>
-                      <p className="text-[11px] font-mono text-slate-500 mt-0.5 truncate">
+                      <p className="text-[11px] font-mono text-slate-500 mt-0.5 truncate tabular-nums">
                         <span
                           className={`font-semibold ${
                             t.channel === 'whatsapp' ? 'text-emerald-700' : 'text-blue-600'
@@ -385,6 +553,15 @@ export const TemplatesPage: React.FC = () => {
                         {t.templateCategory === 'whatsapp_approved'
                           ? `${t.metaTemplateName || 'unmapped'} (${t.metaLanguage || 'en_US'})`
                           : 'Saved Draft'}
+                        {perfByTemplateId.get(t.id) && (
+                          <span className="text-slate-600">
+                            {' · '}
+                            {perfByTemplateId.get(t.id)!.campaignsCount} run
+                            {perfByTemplateId.get(t.id)!.campaignsCount === 1 ? '' : 's'}
+                            {' · '}
+                            {perfByTemplateId.get(t.id)!.deliveryRate}% deliv
+                          </span>
+                        )}
                       </p>
                     </div>
                     {t.templateCategory === 'whatsapp_approved' && (
@@ -660,6 +837,21 @@ export const TemplatesPage: React.FC = () => {
                       </p>
                     )}
                   </div>
+                )}
+
+                {modalMetaParams.length > 0 && (
+                  <p className="mt-2 text-[11px] font-mono text-slate-500 tabular-nums leading-relaxed">
+                    Meta binding:{' '}
+                    {modalMetaParams
+                      .map((p) => `{{${p.position}}} = "${p.value}"`)
+                      .join(' · ')}
+                  </p>
+                )}
+
+                {modalTokenAnalysis.unknownTokens.length > 0 && (
+                  <p className="mt-1.5 text-[11px] text-amber-700 font-medium">
+                    Unrecognized variable(s): {modalTokenAnalysis.unknownTokens.join(', ')} — supported: name, first_name, phone, email.
+                  </p>
                 )}
               </div>
 

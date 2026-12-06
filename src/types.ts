@@ -168,3 +168,54 @@ export interface DashboardData {
   recentCampaigns: Campaign[];
   recentActivity: AuditLog[];
 }
+
+export interface TemplatePerformanceItem {
+  templateId: number;
+  name: string;
+  channel: 'whatsapp' | 'email';
+  templateCategory: string;
+  campaignsCount: number;
+  totalSent: number;
+  deliveredCount: number;
+  readCount: number;
+  issuesCount: number;
+  deliveryRate: number;
+  readRate: number;
+}
+
+export interface FailureReasonItem {
+  reason: string;
+  channel: 'whatsapp' | 'email';
+  count: number;
+}
+
+export interface HourlyPerformanceItem {
+  hour: number;
+  label: string;
+  campaignsCount: number;
+  sent: number;
+  delivered: number;
+  read: number;
+  issues: number;
+  deliveryRate: number;
+  readRate: number;
+}
+
+export interface DeliveryInsights {
+  days: string;
+  summary: {
+    totalCampaigns: number;
+    totalSent: number;
+    deliveredCount: number;
+    readCount: number;
+    bouncedCount: number;
+    failedCount: number;
+    deliveryRate: number;
+    readRate: number;
+  };
+  bestHour: HourlyPerformanceItem | null;
+  templatePerformance: TemplatePerformanceItem[];
+  failureReasons: FailureReasonItem[];
+  hourlyPerformance: HourlyPerformanceItem[];
+}
+

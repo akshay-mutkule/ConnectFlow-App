@@ -7,6 +7,7 @@ import {
   ArrowRight,
   Clock,
   Settings2,
+  RefreshCw,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { DashboardData } from '../types';
@@ -25,25 +26,22 @@ export const DashboardPage: React.FC = () => {
   const [dailyMetric, setDailyMetric] = useState<'channel' | 'outcome'>('channel');
   const [range, setRange] = useState<'7d' | '30d' | 'all'>('all');
 
+  const fetchDashboard = async (targetRange: '7d' | '30d' | 'all', isManual = false) => {
+    if (data || isManual) setRefreshing(true);
+    try {
+      const res = await apiRequest<DashboardData>(`/api/dashboard?range=${targetRange}`);
+      setData(res);
+      setError(null);
+    } catch (err: any) {
+      setError(err.message || 'Failed to load dashboard');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
+
   useEffect(() => {
-    let active = true;
-    (async () => {
-      if (data) setRefreshing(true);
-      try {
-        const res = await apiRequest<DashboardData>(`/api/dashboard?range=${range}`);
-        if (active) setData(res);
-      } catch (err: any) {
-        if (active) setError(err.message || 'Failed to load dashboard');
-      } finally {
-        if (active) {
-          setLoading(false);
-          setRefreshing(false);
-        }
-      }
-    })();
-    return () => {
-      active = false;
-    };
+    void fetchDashboard(range);
   }, [range]);
 
   if (loading) {
@@ -138,6 +136,16 @@ export const DashboardPage: React.FC = () => {
             <Users className="w-3.5 h-3.5" />
             <span>Manage Contacts</span>
           </Link>
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => void fetchDashboard(range, true)}
+            className="inline-flex items-center justify-center p-1.5 text-slate-500 bg-white border border-slate-200 rounded-md hover:text-slate-900 hover:bg-[#F8FAFC] disabled:opacity-50 transition-colors shrink-0"
+            title="Refresh metrics"
+            aria-label="Refresh dashboard metrics"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
         </div>
       </div>
 
