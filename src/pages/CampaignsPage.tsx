@@ -535,14 +535,14 @@ export const CampaignsPage: React.FC = () => {
           )}
           <Link
             to="/whatsapp"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 rounded-md hover:bg-emerald-700 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-gradient-to-r from-emerald-600 to-teal-600 rounded-lg hover:from-emerald-700 hover:to-teal-700 transition-colors whitespace-nowrap shadow-xs"
           >
             <MessageSquare className="w-3.5 h-3.5" />
             <span>New WhatsApp</span>
           </Link>
           <Link
             to="/email"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-gradient-to-r from-blue-600 to-sky-600 rounded-lg hover:from-blue-700 hover:to-sky-700 transition-colors whitespace-nowrap shadow-xs"
           >
             <Mail className="w-3.5 h-3.5" />
             <span>New Email</span>
@@ -554,29 +554,29 @@ export const CampaignsPage: React.FC = () => {
         <DeliveryInsightsPanel />
       ) : (
         <>
-      {/* Unified 4-Column Metric Strip */}
-      <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 sm:divide-x divide-slate-200 overflow-hidden">
-        <div className="p-4">
-          <p className="text-xs text-slate-500">Total Campaigns</p>
-          <p className="font-display text-2xl font-semibold text-slate-900 mt-1 tabular-nums">
+      {/* Unified 4-Column Colorful Metric Strip */}
+      <div className="bg-white border border-slate-200/90 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 sm:divide-x divide-slate-200/80 overflow-hidden">
+        <div className="p-4 border-t-[3px] border-t-teal-500 bg-gradient-to-b from-teal-50/70 to-white">
+          <p className="text-xs font-medium text-teal-800/80">Total Campaigns</p>
+          <p className="font-display text-2xl font-semibold text-teal-950 mt-1 tabular-nums">
             {summary.total}
           </p>
         </div>
-        <div className="p-4">
-          <p className="text-xs text-slate-500">Completed</p>
+        <div className="p-4 border-t-[3px] border-t-emerald-500 bg-gradient-to-b from-emerald-50/70 to-white">
+          <p className="text-xs font-medium text-emerald-800/80">Completed</p>
           <p className="font-display text-2xl font-semibold text-emerald-700 mt-1 tabular-nums">
             {summary.completed}
           </p>
         </div>
-        <div className="p-4">
-          <p className="text-xs text-slate-500">Scheduled / Paused</p>
-          <p className="font-display text-2xl font-semibold text-slate-900 mt-1 tabular-nums">
+        <div className="p-4 border-t-[3px] border-t-amber-500 bg-gradient-to-b from-amber-50/70 to-white">
+          <p className="text-xs font-medium text-amber-800/80">Scheduled / Paused</p>
+          <p className="font-display text-2xl font-semibold text-amber-800 mt-1 tabular-nums">
             {summary.scheduled}
           </p>
         </div>
-        <div className="p-4">
-          <p className="text-xs text-slate-500">Delivery Rate</p>
-          <p className="font-display text-2xl font-semibold text-blue-600 mt-1 tabular-nums">
+        <div className="p-4 border-t-[3px] border-t-blue-500 bg-gradient-to-b from-blue-50/70 to-white">
+          <p className="text-xs font-medium text-blue-800/80">Delivery Rate</p>
+          <p className="font-display text-2xl font-semibold text-blue-700 mt-1 tabular-nums">
             {summary.rate}%
           </p>
         </div>
@@ -585,35 +585,35 @@ export const CampaignsPage: React.FC = () => {
       {/* Omnichannel Benchmark Strip */}
       {(summary.channelStats.waCount > 0 || summary.channelStats.emCount > 0) && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="bg-white border border-slate-200 rounded-lg p-4 flex items-center justify-between gap-4">
+          <div className="bg-gradient-to-r from-emerald-50/70 via-white to-white border border-emerald-200/80 rounded-xl p-4 flex items-center justify-between gap-4">
             <div>
-              <p className="text-xs font-semibold text-emerald-700">WhatsApp Performance</p>
-              <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+              <p className="text-xs font-semibold text-emerald-800">WhatsApp Performance</p>
+              <p className="text-xs text-slate-600 font-mono tabular-nums mt-0.5">
                 {summary.channelStats.waCount} campaigns · {summary.channelStats.waRecipients} recipients
               </p>
             </div>
             <div className="text-right font-mono tabular-nums">
-              <p className="text-sm font-semibold text-slate-900">
+              <p className="text-sm font-semibold text-emerald-700">
                 {summary.channelStats.waRate}% deliv
               </p>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-slate-600">
                 {summary.channelStats.waReadRate}% read · {summary.channelStats.waIssues} failed
               </p>
             </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-lg p-4 flex items-center justify-between gap-4">
+          <div className="bg-gradient-to-r from-blue-50/70 via-white to-white border border-blue-200/80 rounded-xl p-4 flex items-center justify-between gap-4">
             <div>
-              <p className="text-xs font-semibold text-blue-600">Email Performance</p>
-              <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+              <p className="text-xs font-semibold text-blue-800">Email Performance</p>
+              <p className="text-xs text-slate-600 font-mono tabular-nums mt-0.5">
                 {summary.channelStats.emCount} campaigns · {summary.channelStats.emRecipients} recipients
               </p>
             </div>
             <div className="text-right font-mono tabular-nums">
-              <p className="text-sm font-semibold text-slate-900">
+              <p className="text-sm font-semibold text-blue-700">
                 {summary.channelStats.emRate}% deliv
               </p>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-slate-600">
                 {summary.channelStats.emBounced} bounced · {summary.channelStats.emIssues} issues
               </p>
             </div>
@@ -623,13 +623,13 @@ export const CampaignsPage: React.FC = () => {
 
       {/* Scheduled Queue Strip */}
       {scheduledQueue.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-4 py-2.5 bg-[#F8FAFC] border-b border-slate-200 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-              <CalendarClock className="w-3.5 h-3.5 text-blue-600" />
+        <div className="bg-white border border-amber-200/80 rounded-xl overflow-hidden">
+          <div className="px-4 py-2.5 bg-amber-50/70 border-b border-amber-200/70 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-amber-950">
+              <CalendarClock className="w-3.5 h-3.5 text-amber-600" />
               <span>Upcoming Dispatch Queue</span>
             </div>
-            <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+            <span className="text-[11px] font-mono text-amber-800 tabular-nums">
               {scheduledQueue.length} queued
             </span>
           </div>

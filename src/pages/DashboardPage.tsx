@@ -110,37 +110,42 @@ export const DashboardPage: React.FC = () => {
     <div className="space-y-6">
       {/* Quick Actions Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <p className="text-sm font-medium text-slate-700">
-          {profile?.displayName ? `${profile.displayName.split(' ')[0]}'s workspace` : 'Overview'}
-        </p>
+        <div>
+          <p className="font-display text-base font-semibold text-slate-900">
+            {profile?.displayName ? `${profile.displayName.split(' ')[0]}'s workspace` : 'Overview'}
+          </p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Live messaging performance across WhatsApp and Email
+          </p>
+        </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Link
             to="/whatsapp"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 rounded-md hover:bg-emerald-700 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-gradient-to-r from-emerald-600 to-teal-600 rounded-lg hover:from-emerald-700 hover:to-teal-700 transition-colors whitespace-nowrap shrink-0 shadow-xs"
           >
             <MessageSquare className="w-3.5 h-3.5" />
             <span>Send WhatsApp Message</span>
           </Link>
           <Link
             to="/email"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-gradient-to-r from-blue-600 to-sky-600 rounded-lg hover:from-blue-700 hover:to-sky-700 transition-colors whitespace-nowrap shrink-0 shadow-xs"
           >
             <Mail className="w-3.5 h-3.5" />
             <span>Send Email</span>
           </Link>
           <Link
             to="/contacts"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200/90 rounded-lg hover:bg-amber-100/80 transition-colors whitespace-nowrap shrink-0"
           >
-            <Users className="w-3.5 h-3.5" />
+            <Users className="w-3.5 h-3.5 text-amber-600" />
             <span>Manage Contacts</span>
           </Link>
           <button
             type="button"
             disabled={refreshing}
             onClick={() => void fetchDashboard(range, true)}
-            className="inline-flex items-center justify-center p-1.5 text-slate-500 bg-white border border-slate-200 rounded-md hover:text-slate-900 hover:bg-[#F8FAFC] disabled:opacity-50 transition-colors shrink-0"
+            className="inline-flex items-center justify-center p-1.5 text-sky-700 bg-white border border-sky-200 rounded-lg hover:bg-sky-50 disabled:opacity-50 transition-colors shrink-0"
             title="Refresh metrics"
             aria-label="Refresh dashboard metrics"
           >
@@ -149,27 +154,27 @@ export const DashboardPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Unified 5-Column Metric Strip */}
+      {/* Unified 5-Column Colorful Metric Strip */}
       <div
-        className={`bg-white border border-slate-200 rounded-lg grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 overflow-hidden transition-opacity ${
+        className={`bg-white border border-slate-200/90 rounded-xl grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 overflow-hidden transition-opacity ${
           refreshing ? 'opacity-70' : 'opacity-100'
         }`}
       >
         <Link
           to="/contacts"
-          className="p-4 hover:bg-[#F8FAFC] transition-colors"
+          className="p-4 border-t-[3px] border-t-amber-500 bg-gradient-to-b from-amber-50/70 to-white hover:from-amber-50 transition-colors"
         >
-          <p className="text-xs text-slate-500">Total Contacts</p>
-          <p className="font-display text-2xl font-semibold text-slate-900 mt-1 tabular-nums">
+          <p className="text-xs font-medium text-amber-800/80">Total Contacts</p>
+          <p className="font-display text-2xl font-semibold text-amber-950 mt-1 tabular-nums">
             {data.stats.totalContacts.toLocaleString()}
           </p>
         </Link>
 
         <Link
           to="/whatsapp"
-          className="p-4 hover:bg-[#F8FAFC] transition-colors"
+          className="p-4 border-t-[3px] border-t-emerald-500 bg-gradient-to-b from-emerald-50/70 to-white hover:from-emerald-50 transition-colors"
         >
-          <p className="text-xs text-slate-500">WhatsApp Sent</p>
+          <p className="text-xs font-medium text-emerald-800/80">WhatsApp Sent</p>
           <p className="font-display text-2xl font-semibold text-emerald-700 mt-1 tabular-nums">
             {data.stats.whatsappSent.toLocaleString()}
           </p>
@@ -177,25 +182,25 @@ export const DashboardPage: React.FC = () => {
 
         <Link
           to="/email"
-          className="p-4 hover:bg-[#F8FAFC] transition-colors"
+          className="p-4 border-t-[3px] border-t-blue-500 bg-gradient-to-b from-blue-50/70 to-white hover:from-blue-50 transition-colors"
         >
-          <p className="text-xs text-slate-500">Emails Sent</p>
-          <p className="font-display text-2xl font-semibold text-blue-600 mt-1 tabular-nums">
+          <p className="text-xs font-medium text-blue-800/80">Emails Sent</p>
+          <p className="font-display text-2xl font-semibold text-blue-700 mt-1 tabular-nums">
             {data.stats.emailsSent.toLocaleString()}
           </p>
         </Link>
 
         <Link
           to="/campaigns"
-          className="p-4 hover:bg-[#F8FAFC] transition-colors"
+          className="p-4 border-t-[3px] border-t-teal-500 bg-gradient-to-b from-teal-50/70 to-white hover:from-teal-50 transition-colors"
         >
-          <p className="text-xs text-slate-500">Successful Deliveries</p>
+          <p className="text-xs font-medium text-teal-800/80">Successful Deliveries</p>
           <div className="flex items-baseline gap-2 mt-1">
-            <p className="font-display text-2xl font-semibold text-slate-900 tabular-nums">
+            <p className="font-display text-2xl font-semibold text-teal-900 tabular-nums">
               {data.stats.successfulDeliveries.toLocaleString()}
             </p>
             {totalSent > 0 && (
-              <span className="text-xs font-mono text-emerald-700 tabular-nums">
+              <span className="text-xs font-mono font-semibold text-emerald-700 tabular-nums">
                 {deliveryRate}%
               </span>
             )}
@@ -204,10 +209,10 @@ export const DashboardPage: React.FC = () => {
 
         <Link
           to="/campaigns?filter=failed"
-          className="p-4 col-span-2 sm:col-span-1 hover:bg-[#F8FAFC] transition-colors"
+          className="p-4 col-span-2 sm:col-span-1 border-t-[3px] border-t-rose-500 bg-gradient-to-b from-rose-50/70 to-white hover:from-rose-50 transition-colors"
         >
-          <p className="text-xs text-slate-500">Failed Messages</p>
-          <p className="font-display text-2xl font-semibold text-red-600 mt-1 tabular-nums">
+          <p className="text-xs font-medium text-rose-800/80">Failed Messages</p>
+          <p className="font-display text-2xl font-semibold text-rose-600 mt-1 tabular-nums">
             {data.stats.failedMessages.toLocaleString()}
           </p>
         </Link>
@@ -358,12 +363,17 @@ export const DashboardPage: React.FC = () => {
                             className="w-full max-w-[36px] rounded-t-md overflow-hidden flex flex-col justify-end bg-slate-100"
                           >
                             {failPct > 0 && (
-                              <div style={{ height: `${failPct}%` }} className="w-full bg-red-500" />
+                              <div
+                                style={{ height: `${failPct}%` }}
+                                className="w-full bg-gradient-to-b from-rose-500 to-orange-500"
+                              />
                             )}
                             <div
                               style={{ height: `${100 - failPct}%` }}
                               className={`w-full ${
-                                c.channel === 'whatsapp' ? 'bg-emerald-600' : 'bg-blue-600'
+                                c.channel === 'whatsapp'
+                                  ? 'bg-gradient-to-t from-emerald-600 to-teal-400'
+                                  : 'bg-gradient-to-t from-blue-600 to-sky-400'
                               }`}
                             />
                           </div>
@@ -445,19 +455,31 @@ export const DashboardPage: React.FC = () => {
                             (dailyMetric === 'outcome' ? (
                               <>
                                 {pt.failed > 0 && (
-                                  <div style={{ height: `${failShare}%` }} className="w-full bg-red-500" />
+                                  <div
+                                    style={{ height: `${failShare}%` }}
+                                    className="w-full bg-gradient-to-b from-rose-500 to-orange-500"
+                                  />
                                 )}
                                 {pt.delivered > 0 && (
-                                  <div style={{ height: `${delivShare}%` }} className="w-full bg-emerald-600" />
+                                  <div
+                                    style={{ height: `${delivShare}%` }}
+                                    className="w-full bg-gradient-to-t from-emerald-600 to-teal-400"
+                                  />
                                 )}
                               </>
                             ) : (
                               <>
                                 {emailPart > 0 && (
-                                  <div style={{ height: `${emailShare}%` }} className="w-full bg-blue-600" />
+                                  <div
+                                    style={{ height: `${emailShare}%` }}
+                                    className="w-full bg-gradient-to-t from-blue-600 to-sky-400"
+                                  />
                                 )}
                                 {waPart > 0 && (
-                                  <div style={{ height: `${waShare}%` }} className="w-full bg-emerald-600" />
+                                  <div
+                                    style={{ height: `${waShare}%` }}
+                                    className="w-full bg-gradient-to-t from-emerald-600 to-teal-400"
+                                  />
                                 )}
                               </>
                             ))}
@@ -483,29 +505,29 @@ export const DashboardPage: React.FC = () => {
         </div>
 
         {/* Channel Status */}
-        <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200 flex flex-col">
-          <div className="px-5 py-3.5 flex items-center justify-between">
+        <div className="bg-white border border-slate-200/90 rounded-xl divide-y divide-slate-200/80 flex flex-col overflow-hidden">
+          <div className="px-5 py-3.5 bg-gradient-to-r from-sky-50/80 via-white to-emerald-50/70 flex items-center justify-between">
             <h2 className="font-display text-sm font-semibold text-slate-900">Channels</h2>
             <Link
               to="/settings"
-              className="text-xs font-medium text-slate-500 hover:text-slate-900 inline-flex items-center gap-1"
+              className="text-xs font-medium text-sky-700 hover:text-sky-900 inline-flex items-center gap-1"
             >
               <Settings2 className="w-3.5 h-3.5" />
               <span>Settings</span>
             </Link>
           </div>
 
-          <div className="p-5 space-y-2 flex-1">
+          <div className="p-5 space-y-2 flex-1 bg-emerald-50/35">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <MessageSquare className="w-4 h-4 text-emerald-600" />
-                <span className="text-sm font-semibold text-slate-900">WhatsApp</span>
+                <span className="text-sm font-semibold text-emerald-950">WhatsApp</span>
               </div>
-              <span className={`text-xs font-medium ${waLive ? 'text-emerald-700' : 'text-slate-500'}`}>
+              <span className={`text-xs font-semibold ${waLive ? 'text-emerald-700' : 'text-amber-700'}`}>
                 {waLive ? 'Live API' : 'Demo Mode'}
               </span>
             </div>
-            <p className="text-xs text-slate-500 font-mono tabular-nums">
+            <p className="text-xs text-slate-600 font-mono tabular-nums">
               {data.stats.whatsappOptedIn} opted-in (
               {data.stats.totalContacts > 0
                 ? Math.round((data.stats.whatsappOptedIn / data.stats.totalContacts) * 100)
@@ -513,9 +535,9 @@ export const DashboardPage: React.FC = () => {
               %)
               {waDeliveryRate !== null ? ` · ${waDeliveryRate}% deliv` : ''}
             </p>
-            <div className="h-1 w-full bg-slate-100 rounded-full overflow-hidden">
+            <div className="h-1.5 w-full bg-emerald-100 rounded-full overflow-hidden">
               <div
-                className="h-full bg-emerald-600"
+                className="h-full bg-gradient-to-r from-emerald-500 to-teal-500"
                 style={{
                   width: `${
                     data.stats.totalContacts > 0
@@ -534,17 +556,17 @@ export const DashboardPage: React.FC = () => {
             </Link>
           </div>
 
-          <div className="p-5 space-y-2 flex-1">
+          <div className="p-5 space-y-2 flex-1 bg-blue-50/35">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Mail className="w-4 h-4 text-blue-600" />
-                <span className="text-sm font-semibold text-slate-900">Email</span>
+                <span className="text-sm font-semibold text-blue-950">Email</span>
               </div>
-              <span className={`text-xs font-medium ${emailLive ? 'text-blue-600' : 'text-slate-500'}`}>
+              <span className={`text-xs font-semibold ${emailLive ? 'text-blue-700' : 'text-amber-700'}`}>
                 {emailLive ? 'Live Relay' : integrations?.emailConnected ? 'Demo Mode' : 'Not configured'}
               </span>
             </div>
-            <p className="text-xs text-slate-500 font-mono tabular-nums">
+            <p className="text-xs text-slate-600 font-mono tabular-nums">
               {data.stats.emailOptedIn} opted-in (
               {data.stats.totalContacts > 0
                 ? Math.round((data.stats.emailOptedIn / data.stats.totalContacts) * 100)
@@ -552,9 +574,9 @@ export const DashboardPage: React.FC = () => {
               %)
               {emailDeliveryRate !== null ? ` · ${emailDeliveryRate}% deliv` : ''}
             </p>
-            <div className="h-1 w-full bg-slate-100 rounded-full overflow-hidden">
+            <div className="h-1.5 w-full bg-blue-100 rounded-full overflow-hidden">
               <div
-                className="h-full bg-blue-600"
+                className="h-full bg-gradient-to-r from-blue-600 to-sky-400"
                 style={{
                   width: `${
                     data.stats.totalContacts > 0
@@ -713,8 +735,16 @@ export const DashboardPage: React.FC = () => {
               </div>
             ) : (
               data.recentActivity.slice(0, 6).map((log) => (
-                <div key={log.id} className="px-5 py-3 flex items-start gap-2.5">
-                  <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                <div key={log.id} className="px-5 py-3 flex items-start gap-2.5 hover:bg-slate-50/70 transition-colors">
+                  <Clock
+                    className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                      log.channel === 'whatsapp'
+                        ? 'text-emerald-600'
+                        : log.channel === 'email'
+                          ? 'text-blue-600'
+                          : 'text-amber-500'
+                    }`}
+                  />
                   <div className="min-w-0 flex-1">
                     <p className="text-xs text-slate-700 leading-relaxed">{log.details}</p>
                     <p className="text-[11px] text-slate-400 font-mono mt-0.5 tabular-nums">

@@ -339,11 +339,11 @@ export const SettingsPage: React.FC = () => {
         {/* Left Column: Profile, Rate Limits & Notifications */}
         <form
           onSubmit={handleSaveProfile}
-          className="lg:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden"
+          className="lg:col-span-7 bg-white border border-slate-200/90 border-t-[3px] border-t-orange-500 rounded-xl overflow-hidden"
         >
-          <div className="px-6 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2.5">
+          <div className="px-6 py-3.5 bg-gradient-to-r from-orange-50/75 to-white border-b border-slate-200/80 flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-2">
-              <User className="w-4 h-4 text-slate-500" />
+              <User className="w-4 h-4 text-orange-600" />
               <h2 className="font-display text-sm font-semibold text-slate-900">
                 Profile &amp; Preferences
               </h2>
@@ -351,7 +351,7 @@ export const SettingsPage: React.FC = () => {
             <button
               type="button"
               onClick={logout}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-red-600 transition-colors"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-rose-600 transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span>Sign Out</span>
@@ -743,10 +743,10 @@ export const SettingsPage: React.FC = () => {
             )}
           </div>
           {/* Suppression & Opt-Out Compliance List */}
-          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+          <div className="bg-white border border-slate-200/90 border-t-[3px] border-t-rose-500 rounded-xl p-5 space-y-3 bg-gradient-to-b from-rose-50/30 to-white">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <UserCheck className="w-4 h-4 text-slate-500 shrink-0" />
+                <UserCheck className="w-4 h-4 text-rose-600 shrink-0" />
                 <h2 className="font-display text-sm font-semibold text-slate-900">
                   Suppression &amp; Opt-Outs
                 </h2>
@@ -851,10 +851,10 @@ export const SettingsPage: React.FC = () => {
       </div>
 
       {/* Audit Log */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-6 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white border border-slate-200/90 border-t-[3px] border-t-sky-500 rounded-xl overflow-hidden">
+        <div className="px-6 py-3.5 bg-gradient-to-r from-sky-50/75 to-white border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Shield className="w-4 h-4 text-slate-500" />
+            <Shield className="w-4 h-4 text-sky-600" />
             <h2 className="font-display text-sm font-semibold text-slate-900">
               Audit Log
             </h2>

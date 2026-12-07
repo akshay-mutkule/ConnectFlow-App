@@ -27,17 +27,76 @@ interface NavItem {
   to: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  accent?: 'whatsapp' | 'email';
+  activeBg: string;
+  activeIcon: string;
+  idleIcon: string;
+  hoverBg: string;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/contacts', label: 'Contacts', icon: Users },
-  { to: '/whatsapp', label: 'WhatsApp', icon: MessageSquare, accent: 'whatsapp' },
-  { to: '/email', label: 'Email', icon: Mail, accent: 'email' },
-  { to: '/campaigns', label: 'Campaigns', icon: Send },
-  { to: '/templates', label: 'Templates', icon: FileText },
-  { to: '/settings', label: 'Settings', icon: Settings },
+  {
+    to: '/',
+    label: 'Dashboard',
+    icon: LayoutDashboard,
+    activeBg: 'bg-sky-50 text-sky-900 font-semibold ring-1 ring-sky-200/80',
+    activeIcon: 'text-sky-600',
+    idleIcon: 'text-sky-500/80',
+    hoverBg: 'hover:bg-sky-50/60 hover:text-sky-900',
+  },
+  {
+    to: '/contacts',
+    label: 'Contacts',
+    icon: Users,
+    activeBg: 'bg-amber-50 text-amber-900 font-semibold ring-1 ring-amber-200/80',
+    activeIcon: 'text-amber-600',
+    idleIcon: 'text-amber-500/85',
+    hoverBg: 'hover:bg-amber-50/60 hover:text-amber-900',
+  },
+  {
+    to: '/whatsapp',
+    label: 'WhatsApp',
+    icon: MessageSquare,
+    activeBg: 'bg-emerald-50 text-emerald-900 font-semibold ring-1 ring-emerald-200/80',
+    activeIcon: 'text-emerald-600',
+    idleIcon: 'text-emerald-500/85',
+    hoverBg: 'hover:bg-emerald-50/60 hover:text-emerald-900',
+  },
+  {
+    to: '/email',
+    label: 'Email',
+    icon: Mail,
+    activeBg: 'bg-blue-50 text-blue-900 font-semibold ring-1 ring-blue-200/80',
+    activeIcon: 'text-blue-600',
+    idleIcon: 'text-blue-500/85',
+    hoverBg: 'hover:bg-blue-50/60 hover:text-blue-900',
+  },
+  {
+    to: '/campaigns',
+    label: 'Campaigns',
+    icon: Send,
+    activeBg: 'bg-teal-50 text-teal-900 font-semibold ring-1 ring-teal-200/80',
+    activeIcon: 'text-teal-600',
+    idleIcon: 'text-teal-500/85',
+    hoverBg: 'hover:bg-teal-50/60 hover:text-teal-900',
+  },
+  {
+    to: '/templates',
+    label: 'Templates',
+    icon: FileText,
+    activeBg: 'bg-rose-50 text-rose-900 font-semibold ring-1 ring-rose-200/80',
+    activeIcon: 'text-rose-600',
+    idleIcon: 'text-rose-500/80',
+    hoverBg: 'hover:bg-rose-50/60 hover:text-rose-900',
+  },
+  {
+    to: '/settings',
+    label: 'Settings',
+    icon: Settings,
+    activeBg: 'bg-orange-50 text-orange-900 font-semibold ring-1 ring-orange-200/80',
+    activeIcon: 'text-orange-600',
+    idleIcon: 'text-orange-500/80',
+    hoverBg: 'hover:bg-orange-50/60 hover:text-orange-900',
+  },
 ];
 
 export const Layout: React.FC<LayoutProps> = ({ children }) => {
@@ -159,8 +218,9 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
   };
 
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-[#F8FAFC] border-r border-slate-200 w-56">
-      <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 shrink-0">
+    <div className="flex flex-col h-full bg-gradient-to-b from-white via-[#F7FBFF] to-[#F2FBF7] border-r border-slate-200/90 w-56">
+      <div className="h-[3px] w-full cf-spectrum-bar shrink-0" />
+      <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200/80 shrink-0">
         <BrandLogo size="sm" />
         <button
           type="button"
@@ -172,7 +232,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
         </button>
       </div>
 
-      <nav className="flex-1 px-3 py-4 space-y-0.5 overflow-y-auto">
+      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           return (
@@ -181,31 +241,19 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
               to={item.to}
               end={item.to === '/'}
               onClick={() => setMobileOpen(false)}
-              className={({ isActive }) => {
-                const activeStyles =
-                  item.accent === 'whatsapp'
-                    ? 'bg-emerald-600/10 text-emerald-800 font-medium'
-                    : item.accent === 'email'
-                      ? 'bg-blue-600/10 text-blue-700 font-medium'
-                      : 'bg-slate-200/70 text-slate-900 font-medium';
-                return `flex items-center gap-2.5 px-3 py-2 rounded-md text-[13px] transition-colors whitespace-nowrap ${
+              className={({ isActive }) =>
+                `flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] transition-colors whitespace-nowrap ${
                   isActive
-                    ? activeStyles
-                    : 'text-slate-600 hover:bg-slate-200/45 hover:text-slate-900 font-normal'
-                }`;
-              }}
+                    ? item.activeBg
+                    : `text-slate-600 font-normal ${item.hoverBg}`
+                }`
+              }
             >
               {({ isActive }) => (
                 <>
                   <Icon
                     className={`w-4 h-4 shrink-0 ${
-                      isActive
-                        ? item.accent === 'whatsapp'
-                          ? 'text-emerald-700'
-                          : item.accent === 'email'
-                            ? 'text-blue-600'
-                            : 'text-slate-900'
-                        : 'text-slate-400'
+                      isActive ? item.activeIcon : item.idleIcon
                     }`}
                   />
                   <span>{item.label}</span>
@@ -216,13 +264,13 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
         })}
       </nav>
 
-      <div className="p-3 border-t border-slate-200 shrink-0 space-y-1">
+      <div className="p-3 border-t border-slate-200/80 shrink-0 space-y-1 bg-white/70">
         <NavLink
           to="/settings"
           onClick={() => setMobileOpen(false)}
-          className="flex items-center gap-2.5 px-2.5 py-2 rounded-md hover:bg-slate-200/50 transition-colors"
+          className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-sky-50/70 transition-colors"
         >
-          <div className="w-7 h-7 rounded-full bg-slate-200 text-slate-800 flex items-center justify-center text-[11px] font-semibold shrink-0 font-display">
+          <div className="w-7 h-7 rounded-full bg-gradient-to-br from-emerald-500 via-teal-500 to-sky-600 text-white flex items-center justify-center text-[11px] font-semibold shrink-0 font-display shadow-xs">
             {initials || 'CF'}
           </div>
           <div className="min-w-0 flex-1">
@@ -233,7 +281,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
         <button
           type="button"
           onClick={logout}
-          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors whitespace-nowrap"
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition-colors whitespace-nowrap"
         >
           <LogOut className="w-3.5 h-3.5 shrink-0" />
           <span>Sign out</span>
@@ -243,7 +291,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
   );
 
   return (
-    <div className="min-h-screen bg-white flex">
+    <div className="min-h-screen bg-[#F4F7FB] flex">
       <aside className="hidden lg:block fixed inset-y-0 left-0 z-30 w-56">
         {sidebarContent}
       </aside>
@@ -258,8 +306,9 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
         </div>
       )}
 
-      <div className="flex-1 lg:pl-56 flex flex-col min-w-0 bg-white">
-        <header className="h-14 bg-white border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
+      <div className="flex-1 lg:pl-56 flex flex-col min-w-0 bg-[#F4F7FB]">
+        <div className="h-[3px] w-full cf-spectrum-bar sticky top-0 z-30" />
+        <header className="h-14 bg-white/95 backdrop-blur-xs border-b border-slate-200/90 px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-[3px] z-20">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -277,13 +326,13 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
           <button
             type="button"
             onClick={() => setCmdOpen(true)}
-            className="inline-flex items-center justify-between gap-4 px-3 py-1.5 text-xs text-slate-500 bg-white border border-slate-200 rounded-md hover:border-slate-300 hover:text-slate-800 transition-colors whitespace-nowrap shrink-0 sm:w-56"
+            className="inline-flex items-center justify-between gap-4 px-3 py-1.5 text-xs text-slate-500 bg-sky-50/50 border border-sky-200/70 rounded-lg hover:border-sky-300 hover:bg-sky-50 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 sm:w-56"
           >
             <span className="inline-flex items-center gap-2">
-              <Search className="w-3.5 h-3.5 text-slate-400" />
+              <Search className="w-3.5 h-3.5 text-sky-600" />
               <span className="hidden sm:inline">Search...</span>
             </span>
-            <kbd className="hidden sm:inline font-mono text-[10px] text-slate-400">
+            <kbd className="hidden sm:inline font-mono text-[10px] text-sky-700/70">
               ⌘K
             </kbd>
           </button>

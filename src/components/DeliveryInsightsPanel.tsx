@@ -92,32 +92,32 @@ export const DeliveryInsightsPanel: React.FC = () => {
       ) : (
         <>
           {/* Summary Strip */}
-          <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 sm:divide-x divide-slate-200 overflow-hidden">
-            <div className="p-4">
-              <p className="text-xs text-slate-500">Messages Sent</p>
-              <p className="font-display text-2xl font-semibold text-slate-900 mt-1 tabular-nums">
+          <div className="bg-white border border-slate-200/90 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 sm:divide-x divide-slate-200/80 overflow-hidden">
+            <div className="p-4 border-t-[3px] border-t-sky-500 bg-gradient-to-b from-sky-50/70 to-white">
+              <p className="text-xs font-medium text-sky-800/80">Messages Sent</p>
+              <p className="font-display text-2xl font-semibold text-sky-950 mt-1 tabular-nums">
                 {insights.summary.totalSent.toLocaleString()}
               </p>
             </div>
-            <div className="p-4">
-              <p className="text-xs text-slate-500">Delivery Rate</p>
+            <div className="p-4 border-t-[3px] border-t-emerald-500 bg-gradient-to-b from-emerald-50/70 to-white">
+              <p className="text-xs font-medium text-emerald-800/80">Delivery Rate</p>
               <p className="font-display text-2xl font-semibold text-emerald-700 mt-1 tabular-nums">
                 {insights.summary.deliveryRate}%
               </p>
             </div>
-            <div className="p-4">
-              <p className="text-xs text-slate-500">Read / Open Rate</p>
-              <p className="font-display text-2xl font-semibold text-blue-600 mt-1 tabular-nums">
+            <div className="p-4 border-t-[3px] border-t-blue-500 bg-gradient-to-b from-blue-50/70 to-white">
+              <p className="text-xs font-medium text-blue-800/80">Read / Open Rate</p>
+              <p className="font-display text-2xl font-semibold text-blue-700 mt-1 tabular-nums">
                 {insights.summary.readRate}%
               </p>
             </div>
-            <div className="p-4">
-              <p className="text-xs text-slate-500">Best Send Hour (UTC)</p>
-              <p className="font-display text-2xl font-semibold text-slate-900 mt-1 tabular-nums">
+            <div className="p-4 border-t-[3px] border-t-amber-500 bg-gradient-to-b from-amber-50/70 to-white">
+              <p className="text-xs font-medium text-amber-800/80">Best Send Hour (UTC)</p>
+              <p className="font-display text-2xl font-semibold text-amber-900 mt-1 tabular-nums">
                 {insights.bestHour ? insights.bestHour.label : '—'}
               </p>
               {insights.bestHour && (
-                <p className="text-[11px] font-mono text-slate-500 tabular-nums mt-0.5">
+                <p className="text-[11px] font-mono text-amber-700 tabular-nums mt-0.5">
                   {insights.bestHour.deliveryRate}% deliv · {insights.bestHour.sent} sent
                 </p>
               )}
@@ -172,8 +172,8 @@ export const DeliveryInsightsPanel: React.FC = () => {
                             h.sent === 0
                               ? 'bg-slate-100'
                               : isBest
-                                ? 'bg-emerald-600'
-                                : 'bg-blue-600/80 hover:bg-blue-600'
+                                ? 'bg-gradient-to-t from-emerald-600 to-teal-400'
+                                : 'bg-gradient-to-t from-blue-600 to-sky-400 opacity-85 hover:opacity-100'
                           }`}
                         />
                       </div>
@@ -311,8 +311,11 @@ export const DeliveryInsightsPanel: React.FC = () => {
                             {item.count}
                           </span>
                         </div>
-                        <div className="h-1 w-full bg-slate-100 rounded-full overflow-hidden">
-                          <div className="h-full bg-red-500" style={{ width: `${share}%` }} />
+                        <div className="h-1.5 w-full bg-rose-100 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-gradient-to-r from-rose-500 to-orange-400"
+                            style={{ width: `${share}%` }}
+                          />
                         </div>
                       </div>
                     );

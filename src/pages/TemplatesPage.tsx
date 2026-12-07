@@ -495,7 +495,7 @@ export const TemplatesPage: React.FC = () => {
           <button
             type="button"
             onClick={() => openCreate(activeTab === 'whatsapp_approved' ? 'whatsapp_approved' : 'draft')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-gradient-to-r from-rose-600 to-orange-500 rounded-lg hover:from-rose-700 hover:to-orange-600 transition-colors whitespace-nowrap shrink-0 shadow-xs"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New Template</span>
@@ -533,7 +533,13 @@ export const TemplatesPage: React.FC = () => {
             return (
               <div
                 key={t.id}
-                className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col justify-between gap-4 hover:border-slate-300 transition-colors"
+                className={`bg-white border border-slate-200/90 border-t-[3px] rounded-xl p-5 flex flex-col justify-between gap-4 hover:shadow-xs transition-all ${
+                  t.templateCategory === 'whatsapp_approved'
+                    ? 'border-t-emerald-500 bg-gradient-to-b from-emerald-50/35 to-white hover:border-emerald-300'
+                    : t.channel === 'whatsapp'
+                      ? 'border-t-teal-500 bg-gradient-to-b from-teal-50/30 to-white hover:border-teal-300'
+                      : 'border-t-blue-500 bg-gradient-to-b from-blue-50/35 to-white hover:border-blue-300'
+                }`}
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-3">

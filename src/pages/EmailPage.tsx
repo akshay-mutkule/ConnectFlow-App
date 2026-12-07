@@ -681,17 +681,17 @@ export const EmailPage: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Provider Status Bar */}
-      <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="p-4 sm:px-5 rounded-xl bg-gradient-to-r from-blue-50 via-sky-50/60 to-white border border-blue-200/80 border-t-[3px] border-t-blue-500 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="flex items-start gap-2.5">
           <Mail className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-sm font-semibold text-[#1E293B]">
+              <h2 className="text-sm font-semibold text-blue-950">
                 Email Sender
               </h2>
               <span
-                className={`text-xs font-medium ${
-                  isLive ? 'text-blue-600' : 'text-amber-700'
+                className={`text-xs font-semibold ${
+                  isLive ? 'text-blue-700' : 'text-amber-700'
                 }`}
               >
                 {isLive
@@ -701,7 +701,7 @@ export const EmailPage: React.FC = () => {
                     : '· Prompt on Send'}
               </span>
             </div>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-600 mt-0.5">
               {integrations?.emailFromAddress
                 ? `Sender: ${integrations.emailFromAddress}`
                 : 'You will be prompted to enter your sender email when clicking Send Email.'}
@@ -716,9 +716,9 @@ export const EmailPage: React.FC = () => {
             setConnectPromptReason(undefined);
             setConnectModalOpen(true);
           }}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0 self-start sm:self-auto"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-900 bg-white border border-blue-200 rounded-lg hover:bg-blue-50 whitespace-nowrap shrink-0 self-start sm:self-auto"
         >
-          <Settings2 className="w-3.5 h-3.5" />
+          <Settings2 className="w-3.5 h-3.5 text-blue-600" />
           <span>{integrations?.emailConnected ? 'Configure' : 'Connect Email'}</span>
         </button>
       </div>
@@ -726,7 +726,7 @@ export const EmailPage: React.FC = () => {
       <form onSubmit={handleSubmitForm} className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Composer */}
         <div className="lg:col-span-7 space-y-5">
-          <div className="bg-white border border-slate-200 rounded-lg p-5 sm:p-6 space-y-5">
+          <div className="bg-white border border-slate-200/90 rounded-xl p-5 sm:p-6 space-y-5">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">

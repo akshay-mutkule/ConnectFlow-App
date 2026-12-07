@@ -843,7 +843,7 @@ export const ContactsPage: React.FC = () => {
           <button
             type="button"
             onClick={openAddContact}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-gradient-to-r from-amber-600 to-orange-500 rounded-lg hover:from-amber-700 hover:to-orange-600 transition-colors whitespace-nowrap shadow-xs"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Contact</span>
@@ -852,25 +852,67 @@ export const ContactsPage: React.FC = () => {
       </div>
 
       {/* Audience Channel Readiness Strip */}
-      <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 overflow-hidden">
+      <div className="bg-white border border-slate-200/90 rounded-xl grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 overflow-hidden">
         {(
           [
-            ['all', 'Total Audience', audienceSummary.total, 'text-slate-900'],
-            ['whatsapp', 'WhatsApp Ready', audienceSummary.waReady, 'text-emerald-700'],
-            ['email', 'Email Ready', audienceSummary.emailReady, 'text-blue-600'],
-            ['both', 'Omnichannel Ready', audienceSummary.bothReady, 'text-slate-900'],
-            ['suppressed', 'Opted-Out / Suppr.', audienceSummary.suppressed, 'text-red-600'],
+            [
+              'all',
+              'Total Audience',
+              audienceSummary.total,
+              'text-amber-950',
+              'border-t-amber-500',
+              'from-amber-50/80',
+              'bg-amber-50/90',
+            ],
+            [
+              'whatsapp',
+              'WhatsApp Ready',
+              audienceSummary.waReady,
+              'text-emerald-700',
+              'border-t-emerald-500',
+              'from-emerald-50/75',
+              'bg-emerald-50/90',
+            ],
+            [
+              'email',
+              'Email Ready',
+              audienceSummary.emailReady,
+              'text-blue-700',
+              'border-t-blue-500',
+              'from-blue-50/75',
+              'bg-blue-50/90',
+            ],
+            [
+              'both',
+              'Omnichannel Ready',
+              audienceSummary.bothReady,
+              'text-teal-800',
+              'border-t-teal-500',
+              'from-teal-50/75',
+              'bg-teal-50/90',
+            ],
+            [
+              'suppressed',
+              'Opted-Out / Suppr.',
+              audienceSummary.suppressed,
+              'text-rose-600',
+              'border-t-rose-500',
+              'from-rose-50/75',
+              'bg-rose-50/90',
+            ],
           ] as const
-        ).map(([key, label, count, accent]) => (
+        ).map(([key, label, count, accent, topBar, gradFrom, activeBg]) => (
           <button
             key={key}
             type="button"
             onClick={() => setConsentFilter(key)}
-            className={`p-3.5 text-left transition-colors ${
-              consentFilter === key ? 'bg-[#F8FAFC]' : 'hover:bg-[#F8FAFC]/70'
+            className={`p-3.5 text-left border-t-[3px] ${topBar} transition-colors ${
+              consentFilter === key
+                ? activeBg
+                : `bg-gradient-to-b ${gradFrom} to-white hover:to-slate-50/60`
             }`}
           >
-            <p className="text-[11px] text-slate-500">{label}</p>
+            <p className="text-[11px] font-medium text-slate-600">{label}</p>
             <p className={`font-display text-xl font-semibold mt-0.5 tabular-nums ${accent}`}>
               {count.toLocaleString()}
             </p>
