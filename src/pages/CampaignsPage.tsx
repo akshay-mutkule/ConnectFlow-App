@@ -22,6 +22,7 @@ import {
   GitCompare,
   Trophy,
   ArrowLeftRight,
+  RefreshCw,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { Campaign, CampaignRecipient } from '../types';
@@ -50,6 +51,7 @@ export const CampaignsPage: React.FC = () => {
   const [recipientSearch, setRecipientSearch] = useState('');
   const [expandedRecipientId, setExpandedRecipientId] = useState<number | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const [refreshingStats, setRefreshingStats] = useState(false);
 
   const [editingCampaign, setEditingCampaign] = useState<Campaign | null>(null);
   const [editName, setEditName] = useState('');
@@ -370,26 +372,65 @@ export const CampaignsPage: React.FC = () => {
 
   const handleExportReportCsv = () => {
     if (!detailCampaign || !detailRecipients.length) return;
-    const esc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = ['recipient', 'destination', 'status', 'provider_message_id', 'error', 'updated_at'].join(',');
-    const rows = detailRecipients.map((r) =>
-      [
-        esc(r.contactName),
-        esc(r.destination),
-        esc(r.status),
-        esc(r.providerMessageId || ''),
-        esc(r.errorMessage || ''),
-        esc(r.updatedAt),
-      ].join(',')
+    downloadCsv(
+      `campaign_${detailCampaign.id}_report.csv`,
+      ['recipient', 'destination', 'status', 'provider_message_id', 'error', 'updated_at'],
+      detailRecipients.map((r) => [
+        r.contactName,
+        r.destination,
+        r.status,
+        r.providerMessageId || '',
+        r.errorMessage || '',
+        r.updatedAt,
+      ])
     );
-    const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `campaign_${detailCampaign.id}_report.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
     showToast('Delivery report exported', `${detailRecipients.length} row(s) downloaded.`, 'success');
+  };
+
+  const handleRefreshCampaignStats = async () => {
+    if (!detailCampaign) return;
+    setRefreshingStats(true);
+    try {
+      const res = await apiRequest<{ campaign: Campaign; recipients: CampaignRecipient[] }>(
+        `/api/campaigns/${detailCampaign.id}/refresh-stats`,
+        { method: 'POST' }
+      );
+      setDetailCampaign(res.campaign);
+      setDetailRecipients(res.recipients);
+      setCampaigns((prev) =>
+        prev.map((c) => (c.id === res.campaign.id ? res.campaign : c))
+      );
+      showToast('Stats recalculated', 'Delivery counts synced from recipient logs.', 'success');
+    } catch (err: any) {
+      showToast('Recalculate failed', err.message, 'error');
+    } finally {
+      setRefreshingStats(false);
+    }
+  };
+
+  const handleCopyFailedDestinations = async () => {
+    const failedDestinations = Array.from(
+      new Set(
+        detailRecipients
+          .filter((r) => r.status === 'failed' || r.status === 'bounced')
+          .map((r) => r.destination)
+          .filter(Boolean)
+      )
+    );
+    if (failedDestinations.length === 0) {
+      showToast('No failed destinations found', undefined, 'info');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(failedDestinations.join('\n'));
+      showToast(
+        'Copied failed destinations',
+        `${failedDestinations.length} unique address(es) copied to clipboard.`,
+        'success'
+      );
+    } catch {
+      showToast('Clipboard blocked', 'Unable to copy automatically in this browser context.', 'error');
+    }
   };
 
   const handleExportCampaignsCsv = () => {
@@ -1035,8 +1076,25 @@ export const CampaignsPage: React.FC = () => {
                       <RotateCcw className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`} />
                       <span>{retrying ? 'Retrying...' : 'Retry Failed'}</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyFailedDestinations}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg hover:bg-rose-100 transition-colors whitespace-nowrap"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Failed</span>
+                    </button>
                   </>
                 )}
+                <button
+                  type="button"
+                  disabled={refreshingStats}
+                  onClick={handleRefreshCampaignStats}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 disabled:opacity-50 transition-colors whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshingStats ? 'animate-spin' : ''}`} />
+                  <span>{refreshingStats ? 'Syncing...' : 'Recalculate'}</span>
+                </button>
                 {detailRecipients.length > 0 && (
                   <button
                     type="button"

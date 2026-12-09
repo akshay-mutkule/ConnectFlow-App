@@ -19,12 +19,14 @@ import {
   ChevronLeft,
   ChevronRight,
   MousePointerClick,
+  Users,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { Campaign, CampaignRecipient, Contact, ContactGroup, Template } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ToastContext';
 import { ConnectEmailModal } from '../components/ConnectEmailModal';
+import { TrackedLinkModal } from '../components/TrackedLinkModal';
 import { sanitizeEmailHtml } from '../lib/sanitize';
 import {
   analyzeEmailContent,
@@ -79,6 +81,8 @@ export const EmailPage: React.FC = () => {
   const [sending, setSending] = useState(false);
   const [previewIndex, setPreviewIndex] = useState(0);
   const [skipCooldownDays, setSkipCooldownDays] = useState<0 | 3 | 7 | 14>(0);
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [showReadyList, setShowReadyList] = useState(false);
 
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
   const visualRef = useRef<HTMLDivElement | null>(null);
@@ -356,6 +360,22 @@ export const EmailPage: React.FC = () => {
   }, [recipientSet, skipCooldownDays]);
 
   const coolingDownCount = recipientSet.length - effectiveRecipients.length;
+
+  const groupExcludedStats = useMemo(() => {
+    if (selectedGroupIds.length === 0) return { missingEmail: 0, optedOutOrSuppressed: 0 };
+    const inGroups = contacts.filter((c) =>
+      c.groupIds.some((gid) => selectedGroupIds.includes(gid))
+    );
+    let missingEmail = 0;
+    let optedOutOrSuppressed = 0;
+    inGroups.forEach((c) => {
+      if (!c.email) missingEmail += 1;
+      else if (!c.emailOptIn || c.suppressedEmail || c.emailUnsubscribedAt) {
+        optedOutOrSuppressed += 1;
+      }
+    });
+    return { missingEmail, optedOutOrSuppressed };
+  }, [contacts, selectedGroupIds]);
 
   const activePreviewIdx =
     recipientSet.length > 0 ? Math.min(previewIndex, recipientSet.length - 1) : 0;
@@ -934,6 +954,15 @@ export const EmailPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={() => setLinkModalOpen(true)}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 whitespace-nowrap"
+                    title="Insert UTM Tracked Link"
+                  >
+                    <Link2 className="w-3 h-3" />
+                    <span>Add Tracked Link</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => insertToken(' {{first_name | there}}')}
                     title="Inserts first name with 'there' fallback if missing"
                     className="px-2 py-1 text-[11px] font-mono text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100"
@@ -1240,6 +1269,65 @@ export const EmailPage: React.FC = () => {
                       .join(' · ')}
                   </p>
                 )}
+                <p className="text-[11px] font-mono text-slate-600 tabular-nums">
+                  Pre-flight:{' '}
+                  {contentAudit.subjectHint ? 'Check subject' : 'Subject OK'} ·{' '}
+                  {contentAudit.insecureLinks > 0
+                    ? `${contentAudit.insecureLinks} HTTP link(s)`
+                    : `${contentAudit.linkCount} link(s) OK`}{' '}
+                  ·{' '}
+                  {personalizationAudit.unknownTokens.length > 0
+                    ? 'Check variables'
+                    : 'Variables OK'}{' '}
+                  · Auto-unsubscribe active
+                </p>
+                {(groupExcludedStats.missingEmail > 0 ||
+                  groupExcludedStats.optedOutOrSuppressed > 0) && (
+                  <p className="text-[11px] font-mono text-slate-600 tabular-nums">
+                    Group exclusions:{' '}
+                    {[
+                      groupExcludedStats.optedOutOrSuppressed > 0
+                        ? `${groupExcludedStats.optedOutOrSuppressed} opted-out/suppressed`
+                        : null,
+                      groupExcludedStats.missingEmail > 0
+                        ? `${groupExcludedStats.missingEmail} missing email`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+                {effectiveRecipients.length > 0 && (
+                  <div className="pt-1.5 border-t border-slate-200/80 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowReadyList((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 hover:text-blue-800"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>
+                        {showReadyList
+                          ? 'Hide Ready Recipients'
+                          : `Inspect Ready Recipients (${effectiveRecipients.length})`}
+                      </span>
+                    </button>
+                    {showReadyList && (
+                      <div className="max-h-36 overflow-y-auto bg-white border border-slate-200 rounded-md divide-y divide-slate-100">
+                        {effectiveRecipients.map((r) => (
+                          <div
+                            key={r.id}
+                            className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <span className="font-medium text-slate-800 truncate">{r.name}</span>
+                            <span className="font-mono text-slate-500 shrink-0 tabular-nums">
+                              {r.email}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1526,6 +1614,33 @@ export const EmailPage: React.FC = () => {
             }
           }
           setPendingActionAfterEmail(null);
+        }}
+      />
+
+      <TrackedLinkModal
+        open={linkModalOpen}
+        channel="email"
+        defaultCampaignSlug={campaignName}
+        abVariant={abMode ? activeVariant : null}
+        onClose={() => setLinkModalOpen(false)}
+        onInsert={(trackedUrl, label, asButton) => {
+          const escapeText = (s: string) =>
+            s
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/"/g, '&quot;');
+          const safeUrl = escapeText(trackedUrl);
+          const safeLabel = escapeText(label);
+          const markup = asButton
+            ? `<p style="margin:16px 0;"><a href="${safeUrl}" style="display:inline-block;background-color:#2563eb;color:#ffffff;padding:10px 20px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px;">${safeLabel}</a></p>`
+            : `<a href="${safeUrl}">${safeLabel}</a>`;
+          const next = sanitizeEmailHtml(`${activeBody}${asButton ? '' : ' '}${markup}`);
+          setActiveBody(next);
+          if (editorMode === 'visual' && visualRef.current) {
+            visualRef.current.innerHTML = next;
+          }
+          showToast('Tracked link inserted', 'UTM parameters attached cleanly.', 'success');
         }}
       />
     </div>

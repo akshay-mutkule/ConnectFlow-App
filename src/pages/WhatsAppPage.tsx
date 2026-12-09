@@ -17,12 +17,15 @@ import {
   Italic,
   Strikethrough,
   Code,
+  Link2,
+  Users,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { Campaign, CampaignRecipient, Contact, ContactGroup, Template } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ToastContext';
 import { ConnectWhatsAppModal } from '../components/ConnectWhatsAppModal';
+import { TrackedLinkModal } from '../components/TrackedLinkModal';
 import {
   analyzePersonalization,
   extractOrderedMetaTemplateParams,
@@ -114,6 +117,8 @@ export const WhatsAppPage: React.FC = () => {
   const [sending, setSending] = useState(false);
   const [previewIndex, setPreviewIndex] = useState(0);
   const [skipCooldownDays, setSkipCooldownDays] = useState<0 | 3 | 7 | 14>(0);
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [showReadyList, setShowReadyList] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -328,6 +333,20 @@ export const WhatsAppPage: React.FC = () => {
 
   const coolingDownCount = recipientSet.length - effectiveRecipients.length;
 
+  const groupExcludedStats = useMemo(() => {
+    if (selectedGroupIds.length === 0) return { missingPhone: 0, optedOut: 0 };
+    const inGroups = contacts.filter((c) =>
+      c.groupIds.some((gid) => selectedGroupIds.includes(gid))
+    );
+    let missingPhone = 0;
+    let optedOut = 0;
+    inGroups.forEach((c) => {
+      if (!c.phone) missingPhone += 1;
+      else if (!c.whatsappOptIn || c.whatsappOptOutAt) optedOut += 1;
+    });
+    return { missingPhone, optedOut };
+  }, [contacts, selectedGroupIds]);
+
   const activeBody = abMode && activeVariant === 'B' ? variantBBody : body;
   const setActiveBody = (updater: string | ((prev: string) => string)) => {
     if (abMode && activeVariant === 'B') {
@@ -336,6 +355,13 @@ export const WhatsAppPage: React.FC = () => {
       setBody(updater);
     }
   };
+
+  const wordCount = useMemo(
+    () => (activeBody.trim() ? activeBody.trim().split(/\s+/).length : 0),
+    [activeBody]
+  );
+  const readingTimeSec =
+    wordCount > 0 ? Math.max(1, Math.round((wordCount / 200) * 60)) : 0;
 
   const activePreviewIdx =
     recipientSet.length > 0 ? Math.min(previewIndex, recipientSet.length - 1) : 0;
@@ -812,6 +838,14 @@ export const WhatsAppPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={() => setLinkModalOpen(true)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 whitespace-nowrap"
+                  >
+                    <Link2 className="w-3 h-3" />
+                    <span>Add Tracked Link</span>
+                  </button>
+                  <button
+                    type="button"
                     disabled={savingDraft}
                     onClick={handleSaveAsDraft}
                     className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded hover:bg-slate-100"
@@ -840,7 +874,7 @@ export const WhatsAppPage: React.FC = () => {
                         : 'text-slate-500'
                   }`}
                 >
-                  {activeBody.length} / 4096 chars
+                  {wordCount} words · ~{readingTimeSec}s read · {activeBody.length} / 4096 chars
                 </span>
               </div>
             </div>
@@ -1110,6 +1144,52 @@ export const WhatsAppPage: React.FC = () => {
                     Live mode without a Meta-approved template sends freeform text (24h customer reply window required).
                   </p>
                 )}
+                {(groupExcludedStats.missingPhone > 0 || groupExcludedStats.optedOut > 0) && (
+                  <p className="text-[11px] font-mono text-slate-600 tabular-nums">
+                    Group exclusions:{' '}
+                    {[
+                      groupExcludedStats.optedOut > 0
+                        ? `${groupExcludedStats.optedOut} opted-out`
+                        : null,
+                      groupExcludedStats.missingPhone > 0
+                        ? `${groupExcludedStats.missingPhone} missing phone`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+                {effectiveRecipients.length > 0 && (
+                  <div className="pt-1.5 border-t border-slate-200/80 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowReadyList((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 hover:text-emerald-800"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>
+                        {showReadyList
+                          ? 'Hide Ready Recipients'
+                          : `Inspect Ready Recipients (${effectiveRecipients.length})`}
+                      </span>
+                    </button>
+                    {showReadyList && (
+                      <div className="max-h-36 overflow-y-auto bg-white border border-slate-200 rounded-md divide-y divide-slate-100">
+                        {effectiveRecipients.map((r) => (
+                          <div
+                            key={r.id}
+                            className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <span className="font-medium text-slate-800 truncate">{r.name}</span>
+                            <span className="font-mono text-slate-500 shrink-0 tabular-nums">
+                              {r.phone}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1372,6 +1452,28 @@ export const WhatsAppPage: React.FC = () => {
       <ConnectWhatsAppModal
         open={connectModalOpen}
         onClose={() => setConnectModalOpen(false)}
+      />
+
+      <TrackedLinkModal
+        open={linkModalOpen}
+        channel="whatsapp"
+        defaultCampaignSlug={campaignName}
+        abVariant={abMode ? activeVariant : null}
+        onClose={() => setLinkModalOpen(false)}
+        onInsert={(trackedUrl) => {
+          const el = bodyRef.current;
+          if (el) {
+            const start = el.selectionStart ?? activeBody.length;
+            const end = el.selectionEnd ?? activeBody.length;
+            const prefix = start > 0 && !/\s$/.test(activeBody.slice(0, start)) ? ' ' : '';
+            setActiveBody(
+              `${activeBody.slice(0, start)}${prefix}${trackedUrl}${activeBody.slice(end)}`
+            );
+          } else {
+            setActiveBody((prev) => (prev ? `${prev}\n${trackedUrl}` : trackedUrl));
+          }
+          showToast('Tracked link inserted', 'UTM parameters attached cleanly.', 'success');
+        }}
       />
     </div>
   );

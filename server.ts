@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -37,7 +38,14 @@ const __dirname = path.dirname(__filename);
 const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
-app.use(express.json({ limit: '5mb' }));
+app.use(
+  express.json({
+    limit: '5mb',
+    verify: (req: any, _res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+);
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -228,8 +236,23 @@ app.get('/api/webhooks/whatsapp', (req, res) => {
   return res.sendStatus(403);
 });
 
-app.post('/api/webhooks/whatsapp', async (req, res) => {
+app.post('/api/webhooks/whatsapp', async (req: any, res) => {
   try {
+    const appSecret = process.env.WHATSAPP_APP_SECRET?.trim();
+    if (appSecret) {
+      const sigHeader = String(req.headers['x-hub-signature-256'] || '');
+      const rawBuf: Buffer = Buffer.isBuffer(req.rawBody)
+        ? req.rawBody
+        : Buffer.from(JSON.stringify(req.body || {}));
+      const expectedSig =
+        'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBuf).digest('hex');
+      const sigBuf = Buffer.from(sigHeader, 'utf8');
+      const expBuf = Buffer.from(expectedSig, 'utf8');
+      if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+        return res.status(401).json({ error: 'Invalid webhook signature' });
+      }
+    }
+
     const entries = req.body?.entry || [];
     for (const entry of entries) {
       const changes = entry?.changes || [];
@@ -2610,6 +2633,54 @@ app.post('/api/campaigns/:id/retry-failed', requireAuth, async (req: AuthRequest
     res.json({ campaign: updatedCampaign, recipients: updatedRecipients });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Retry failed' });
+  }
+});
+
+// Recalculate campaign delivery counters directly from recipient telemetry
+app.post('/api/campaigns/:id/refresh-stats', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = await resolveDbUser(req);
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid campaign ID' });
+
+    const [campaign] = await db
+      .select()
+      .from(campaigns)
+      .where(and(eq(campaigns.id, id), eq(campaigns.userId, dbUser.id)))
+      .limit(1);
+
+    if (!campaign) {
+      return res.status(404).json({ error: 'Campaign not found' });
+    }
+
+    const allRecs = await db
+      .select()
+      .from(campaignRecipients)
+      .where(eq(campaignRecipients.campaignId, id));
+
+    const sentCount = allRecs.filter((r) => r.status !== 'queued').length;
+    const deliveredCount = allRecs.filter(
+      (r) => r.status === 'delivered' || r.status === 'read'
+    ).length;
+    const readCount = allRecs.filter((r) => r.status === 'read').length;
+    const bouncedCount = allRecs.filter((r) => r.status === 'bounced').length;
+    const failedCount = allRecs.filter((r) => r.status === 'failed').length;
+
+    const [updatedCampaign] = await db
+      .update(campaigns)
+      .set({
+        sentCount,
+        deliveredCount,
+        readCount,
+        bouncedCount,
+        failedCount,
+      })
+      .where(and(eq(campaigns.id, id), eq(campaigns.userId, dbUser.id)))
+      .returning();
+
+    res.json({ campaign: updatedCampaign, recipients: allRecs });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Failed to recalculate stats' });
   }
 });
 

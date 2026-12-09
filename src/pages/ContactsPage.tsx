@@ -17,10 +17,21 @@ import {
   Tag,
   Clock,
   GitMerge,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { downloadCsv } from '../lib/csv';
 import { Contact, ContactGroup, ContactHistoryItem } from '../types';
 import { useToast } from '../components/ToastContext';
+
+type SegmentRuleField = 'tag' | 'group' | 'consent' | 'activity' | 'info' | 'source';
+
+interface SegmentRule {
+  id: string;
+  field: SegmentRuleField;
+  op: string;
+  value: string;
+}
 
 export const ContactsPage: React.FC = () => {
   const { showToast } = useToast();
@@ -56,6 +67,9 @@ export const ContactsPage: React.FC = () => {
   const [segmentName, setSegmentName] = useState('');
   const [segmentDesc, setSegmentDesc] = useState('');
   const [savingSegment, setSavingSegment] = useState(false);
+  const [segmentOpen, setSegmentOpen] = useState(false);
+  const [segmentMatchMode, setSegmentMatchMode] = useState<'all' | 'any'>('all');
+  const [segmentRules, setSegmentRules] = useState<SegmentRule[]>([]);
 
   // Contact Form State
   const [formName, setFormName] = useState('');
@@ -136,6 +150,102 @@ export const ContactsPage: React.FC = () => {
     return Array.from(set).sort();
   }, [contacts]);
 
+  const evaluateSegmentRule = (c: Contact, rule: SegmentRule, now: number): boolean => {
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    const isWaReady = c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone);
+    const isEmailReady =
+      c.emailOptIn && !c.suppressedEmail && !c.emailUnsubscribedAt && Boolean(c.email);
+    const isSuppressed = Boolean(
+      c.suppressedEmail || c.emailUnsubscribedAt || c.whatsappOptOutAt
+    );
+
+    switch (rule.field) {
+      case 'tag': {
+        const hasTag =
+          rule.value === '__any__' ? c.tags.length > 0 : c.tags.includes(rule.value);
+        return rule.op === 'missing' ? !hasTag : hasTag;
+      }
+      case 'group': {
+        const inGroup =
+          rule.value === '__any__'
+            ? c.groupIds.length > 0
+            : c.groupIds.includes(Number(rule.value));
+        return rule.op === 'not_in' ? !inGroup : inGroup;
+      }
+      case 'consent': {
+        if (rule.value === 'wa_ready') return isWaReady;
+        if (rule.value === 'email_ready') return isEmailReady;
+        if (rule.value === 'both') return isWaReady && isEmailReady;
+        if (rule.value === 'suppressed') return isSuppressed;
+        return true;
+      }
+      case 'activity': {
+        if (rule.value === 'never') return (c.messagesSent ?? 0) === 0 && !c.lastContactedAt;
+        if (rule.value === 'stale_7d') {
+          return !c.lastContactedAt || now - new Date(c.lastContactedAt).getTime() >= sevenDaysMs;
+        }
+        if (rule.value === 'recent_7d') {
+          return Boolean(
+            c.lastContactedAt && now - new Date(c.lastContactedAt).getTime() < sevenDaysMs
+          );
+        }
+        if (rule.value === 'sent_min_3') return (c.messagesSent ?? 0) >= 3;
+        return true;
+      }
+      case 'info': {
+        const hasField = rule.value === 'email' ? Boolean(c.email) : Boolean(c.phone);
+        return rule.op === 'missing' ? !hasField : hasField;
+      }
+      case 'source':
+        return c.source === rule.value;
+      default:
+        return true;
+    }
+  };
+
+  const addSegmentRule = () => {
+    const defaultField: SegmentRuleField = allTags.length > 0 ? 'tag' : 'consent';
+    setSegmentRules((prev) => [
+      ...prev,
+      {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        field: defaultField,
+        op: defaultField === 'tag' ? 'has' : 'is',
+        value: defaultField === 'tag' ? allTags[0] || '__any__' : 'wa_ready',
+      },
+    ]);
+    setSegmentOpen(true);
+  };
+
+  const updateSegmentRuleField = (id: string, field: SegmentRuleField) => {
+    setSegmentRules((prev) =>
+      prev.map((r) => {
+        if (r.id !== id) return r;
+        if (field === 'tag') {
+          return { ...r, field, op: 'has', value: allTags[0] || '__any__' };
+        }
+        if (field === 'group') {
+          return {
+            ...r,
+            field,
+            op: 'in',
+            value: groups[0] ? String(groups[0].id) : '__any__',
+          };
+        }
+        if (field === 'consent') {
+          return { ...r, field, op: 'is', value: 'wa_ready' };
+        }
+        if (field === 'activity') {
+          return { ...r, field, op: 'is', value: 'never' };
+        }
+        if (field === 'info') {
+          return { ...r, field, op: 'has', value: 'phone' };
+        }
+        return { ...r, field: 'source', op: 'is', value: 'csv' };
+      })
+    );
+  };
+
   const filteredContacts = useMemo(() => {
     const q = search.trim().toLowerCase();
     const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
@@ -193,6 +303,13 @@ export const ContactsPage: React.FC = () => {
       ) {
         return false;
       }
+      if (segmentRules.length > 0) {
+        const matched =
+          segmentMatchMode === 'all'
+            ? segmentRules.every((rule) => evaluateSegmentRule(c, rule, now))
+            : segmentRules.some((rule) => evaluateSegmentRule(c, rule, now));
+        if (!matched) return false;
+      }
       return true;
     }).sort((a, b) => {
       if (sortBy === 'name') {
@@ -208,7 +325,17 @@ export const ContactsPage: React.FC = () => {
       }
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
-  }, [contacts, search, selectedGroupId, selectedTag, activityFilter, consentFilter, sortBy]);
+  }, [
+    contacts,
+    search,
+    selectedGroupId,
+    selectedTag,
+    activityFilter,
+    consentFilter,
+    sortBy,
+    segmentRules,
+    segmentMatchMode,
+  ]);
 
   const audienceSummary = useMemo(() => {
     const waReady = contacts.filter((c) => c.whatsappOptIn && !c.whatsappOptOutAt && Boolean(c.phone)).length;
@@ -686,7 +813,8 @@ export const ContactsPage: React.FC = () => {
     }
   };
 
-  const openSaveSegmentModal = () => {
+  const openSaveSegmentModal = (countOverride?: number) => {
+    const count = countOverride ?? selectedIds.length;
     const parts: string[] = [];
     if (selectedTag !== 'all') parts.push(`#${selectedTag}`);
     if (consentFilter === 'whatsapp') parts.push('WA Ready');
@@ -694,7 +822,10 @@ export const ContactsPage: React.FC = () => {
     else if (consentFilter === 'both') parts.push('Omnichannel');
     if (activityFilter === 'never') parts.push('Never Contacted');
     else if (activityFilter === '7d') parts.push('Inactive 7d+');
-    setSegmentName(parts.length > 0 ? parts.join(' · ') : `Segment (${selectedIds.length})`);
+    if (segmentRules.length > 0 && parts.length === 0) {
+      parts.push(`Smart Segment (${count})`);
+    }
+    setSegmentName(parts.length > 0 ? parts.join(' · ') : `Segment (${count})`);
     setSegmentDesc('');
     setSegmentModalOpen(true);
   };
@@ -747,45 +878,39 @@ export const ContactsPage: React.FC = () => {
       return;
     }
 
-    const esc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = [
-      'name',
-      'phone',
-      'email',
-      'tags',
-      'groups',
-      'whatsapp_opt_in',
-      'email_opt_in',
-      'suppressed_email',
-      'messages_sent',
-      'last_contacted_at',
-    ].join(',');
-    const rows = targetList.map((c) => {
-      const grpNames = c.groupIds
-        .map((id) => groupMap.get(id))
-        .filter(Boolean)
-        .join('; ');
-      return [
-        esc(c.name),
-        esc(c.phone || ''),
-        esc(c.email || ''),
-        esc(c.tags.join(', ')),
-        esc(grpNames),
-        c.whatsappOptIn && !c.whatsappOptOutAt ? 'yes' : 'no',
-        c.emailOptIn && !c.suppressedEmail ? 'yes' : 'no',
-        c.suppressedEmail ? 'yes' : 'no',
-        String(c.messagesSent ?? 0),
-        esc(c.lastContactedAt || ''),
-      ].join(',');
-    });
-
-    const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `connectflow_contacts_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadCsv(
+      `connectflow_contacts_${new Date().toISOString().slice(0, 10)}.csv`,
+      [
+        'name',
+        'phone',
+        'email',
+        'tags',
+        'groups',
+        'whatsapp_opt_in',
+        'email_opt_in',
+        'suppressed_email',
+        'messages_sent',
+        'last_contacted_at',
+      ],
+      targetList.map((c) => {
+        const grpNames = c.groupIds
+          .map((id) => groupMap.get(id))
+          .filter(Boolean)
+          .join('; ');
+        return [
+          c.name,
+          c.phone || '',
+          c.email || '',
+          c.tags.join(', '),
+          grpNames,
+          c.whatsappOptIn && !c.whatsappOptOutAt ? 'yes' : 'no',
+          c.emailOptIn && !c.suppressedEmail ? 'yes' : 'no',
+          c.suppressedEmail ? 'yes' : 'no',
+          c.messagesSent ?? 0,
+          c.lastContactedAt || '',
+        ];
+      })
+    );
     showToast('Contacts exported', `${targetList.length} contact(s) saved to CSV.`, 'success');
   };
 
@@ -1050,8 +1175,326 @@ export const ContactsPage: React.FC = () => {
                   </button>
                 ))}
               </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (!segmentOpen && segmentRules.length === 0) {
+                    addSegmentRule();
+                  } else {
+                    setSegmentOpen((prev) => !prev);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                  segmentOpen || segmentRules.length > 0
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>
+                  Segment Rules{segmentRules.length > 0 ? ` (${segmentRules.length})` : ''}
+                </span>
+              </button>
             </div>
           </div>
+
+          {segmentOpen && (
+            <div className="bg-gradient-to-b from-amber-50/45 to-white border border-amber-200/80 rounded-lg p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-900">Audience Segmenter</span>
+                  <select
+                    value={segmentMatchMode}
+                    onChange={(e) => setSegmentMatchMode(e.target.value as 'all' | 'any')}
+                    aria-label="Segment rule matching mode"
+                    className="px-2 py-1 text-xs font-medium border border-slate-200 rounded bg-white text-slate-700"
+                  >
+                    <option value="all">Match ALL rules (AND)</option>
+                    <option value="any">Match ANY rule (OR)</option>
+                  </select>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={addSegmentRule}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-amber-800 bg-white border border-amber-200 rounded-md hover:bg-amber-50 whitespace-nowrap"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add Rule</span>
+                  </button>
+                  {segmentRules.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSegmentRules([])}
+                      className="px-2 py-1 text-xs font-medium text-slate-500 hover:text-slate-800 whitespace-nowrap"
+                    >
+                      Clear Rules
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {segmentRules.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Add conditions to dynamically filter contacts by tags, group membership, consent, activity, or source.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {segmentRules.map((rule) => (
+                    <div
+                      key={rule.id}
+                      className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-md p-2"
+                    >
+                      <select
+                        value={rule.field}
+                        onChange={(e) =>
+                          updateSegmentRuleField(rule.id, e.target.value as SegmentRuleField)
+                        }
+                        aria-label="Segment field"
+                        className="px-2 py-1 text-xs font-medium border border-slate-200 rounded bg-[#F8FAFC] text-slate-800"
+                      >
+                        <option value="tag">Tag</option>
+                        <option value="group">Group</option>
+                        <option value="consent">Channel Consent</option>
+                        <option value="activity">Outreach Activity</option>
+                        <option value="info">Contact Field</option>
+                        <option value="source">Import Source</option>
+                      </select>
+
+                      {rule.field === 'tag' && (
+                        <>
+                          <select
+                            value={rule.op}
+                            onChange={(e) =>
+                              setSegmentRules((prev) =>
+                                prev.map((r) => (r.id === rule.id ? { ...r, op: e.target.value } : r))
+                              )
+                            }
+                            aria-label="Tag operator"
+                            className="px-2 py-1 text-xs border border-slate-200 rounded bg-white text-slate-700"
+                          >
+                            <option value="has">has tag</option>
+                            <option value="missing">does not have tag</option>
+                          </select>
+                          <select
+                            value={rule.value}
+                            onChange={(e) =>
+                              setSegmentRules((prev) =>
+                                prev.map((r) =>
+                                  r.id === rule.id ? { ...r, value: e.target.value } : r
+                                )
+                              )
+                            }
+                            aria-label="Tag value"
+                            className="px-2 py-1 text-xs border border-slate-200 rounded bg-white text-slate-700 min-w-[130px]"
+                          >
+                            <option value="__any__">Any tag</option>
+                            {allTags.map((t) => (
+                              <option key={t} value={t}>
+                                #{t}
+                              </option>
+                            ))}
+                          </select>
+                        </>
+                      )}
+
+                      {rule.field === 'group' && (
+                        <>
+                          <select
+                            value={rule.op}
+                            onChange={(e) =>
+                              setSegmentRules((prev) =>
+                                prev.map((r) => (r.id === rule.id ? { ...r, op: e.target.value } : r))
+                              )
+                            }
+                            aria-label="Group operator"
+                            className="px-2 py-1 text-xs border border-slate-200 rounded bg-white text-slate-700"
+                          >
+                            <option value="in">is member of</option>
+                            <option value="not_in">is not member of</option>
+                          </select>
+                          <select
+                            value={rule.value}
+                            onChange={(e) =>
+                              setSegmentRules((prev) =>
+                                prev.map((r) =>
+                                  r.id === rule.id ? { ...r, value: e.target.value } : r
+                                )
+                              )
+                            }
+                            aria-label="Group value"
+                            className="px-2 py-1 text-xs border border-slate-200 rounded bg-white text-slate-700 min-w-[140px]"
+                          >
+                            <option value="__any__">Any group</option>
+                            {groups.map((g) => (
+                              <option key={g.id} value={String(g.id)}>
+                                {g.name}
+                              </option>
+                            ))}
+                          </select>
+                        </>
+                      )}
+
+                      {rule.field === 'consent' && (
+                        <select
+                          value={rule.value}
+                          onChange={(e) =>
+                            setSegmentRules((prev) =>
+                              prev.map((r) =>
+                                r.id === rule.id ? { ...r, value: e.target.value } : r
+                              )
+                            )
+                          }
+                          aria-label="Consent status"
+                          className="px-2 py-1 text-xs border border-slate-200 rounded bg-white text-slate-700"
+                        >
+                          <option value="wa_ready">WhatsApp Opted-In &amp; Reachable</option>
+                          <option value="email_ready">Email Opted-In &amp; Not Suppressed</option>
+                          <option value="both">Omnichannel Ready (WA + Email)</option>
+                          <option value="suppressed">Suppressed or Opted-Out</option>
+                        </select>
+                      )}
+
+                      {rule.field === 'activity' && (
+                        <select
+                          value={rule.value}
+                          onChange={(e) =>
+                            setSegmentRules((prev) =>
+                              prev.map((r) =>
+                                r.id === rule.id ? { ...r, value: e.target.value } : r
+                              )
+                            )
+                          }
+                          aria-label="Outreach activity condition"
+                          className="px-2 py-1 text-xs border border-slate-200 rounded bg-white text-slate-700"
+                        >
+                          <option value="never">Never contacted</option>
+                          <option value="stale_7d">Not messaged in last 7 days</option>
+                          <option value="recent_7d">Messaged within last 7 days</option>
+                          <option value="sent_min_3">Engaged (3+ messages sent)</option>
+                        </select>
+                      )}
+
+                      {rule.field === 'info' && (
+                        <>
+                          <select
+                            value={rule.op}
+                            onChange={(e) =>
+                              setSegmentRules((prev) =>
+                                prev.map((r) => (r.id === rule.id ? { ...r, op: e.target.value } : r))
+                              )
+                            }
+                            aria-label="Contact field operator"
+                            className="px-2 py-1 text-xs border border-slate-200 rounded bg-white text-slate-700"
+                          >
+                            <option value="has">has</option>
+                            <option value="missing">is missing</option>
+                          </select>
+                          <select
+                            value={rule.value}
+                            onChange={(e) =>
+                              setSegmentRules((prev) =>
+                                prev.map((r) =>
+                                  r.id === rule.id ? { ...r, value: e.target.value } : r
+                                )
+                              )
+                            }
+                            aria-label="Contact field type"
+                            className="px-2 py-1 text-xs border border-slate-200 rounded bg-white text-slate-700"
+                          >
+                            <option value="phone">Phone number</option>
+                            <option value="email">Email address</option>
+                          </select>
+                        </>
+                      )}
+
+                      {rule.field === 'source' && (
+                        <select
+                          value={rule.value}
+                          onChange={(e) =>
+                            setSegmentRules((prev) =>
+                              prev.map((r) =>
+                                r.id === rule.id ? { ...r, value: e.target.value } : r
+                              )
+                            )
+                          }
+                          aria-label="Import source value"
+                          className="px-2 py-1 text-xs border border-slate-200 rounded bg-white text-slate-700"
+                        >
+                          <option value="manual">Added manually</option>
+                          <option value="csv">Imported via CSV</option>
+                          <option value="excel">Imported via Excel</option>
+                        </select>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSegmentRules((prev) => prev.filter((r) => r.id !== rule.id))
+                        }
+                        className="ml-auto p-1 text-slate-400 hover:text-rose-600"
+                        aria-label="Remove rule"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-amber-200/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-mono text-slate-600 tabular-nums">
+                  {filteredContacts.length} matched contact(s)
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={filteredContacts.length === 0}
+                    onClick={() => setSelectedIds(filteredContacts.map((c) => c.id))}
+                    className="px-2.5 py-1 font-semibold text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    Select Matched ({filteredContacts.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={filteredContacts.length === 0}
+                    onClick={() => {
+                      const matchedIds = filteredContacts.map((c) => c.id);
+                      setSelectedIds(matchedIds);
+                      openSaveSegmentModal(matchedIds.length);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-amber-800 bg-white border border-amber-200 rounded hover:bg-amber-50 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    <span>Save as Group</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={filteredContacts.length === 0}
+                    onClick={() =>
+                      navigate(`/whatsapp?contactIds=${filteredContacts.map((c) => c.id).join(',')}`)
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded hover:bg-emerald-100 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>Send WhatsApp</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={filteredContacts.length === 0}
+                    onClick={() =>
+                      navigate(`/email?contactIds=${filteredContacts.map((c) => c.id).join(',')}`)
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    <span>Send Email</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Selection & Bulk Actions Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-xs">
@@ -1164,7 +1607,7 @@ export const ContactsPage: React.FC = () => {
                 </select>
                 <button
                   type="button"
-                  onClick={openSaveSegmentModal}
+                  onClick={() => openSaveSegmentModal()}
                   className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded hover:bg-slate-50 inline-flex items-center gap-1 whitespace-nowrap"
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
